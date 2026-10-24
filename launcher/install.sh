@@ -82,6 +82,10 @@ if [[ $mode == undo ]]; then
   sh_ appops set $PKG GET_USAGE_STATS default >/dev/null 2>&1 || true
   set_futurity off
   set_guard ""
+  # Hand the screensaver back to Amazon's if ours was selected.
+  if [[ $(sh_ settings get secure screensaver_components | tr -d '\r') == $PKG/* ]]; then
+    sh_ settings put secure screensaver_components com.amazon.ftv.screensaver/.app.services.ScreensaverService
+  fi
   sh_ am start -a android.intent.action.MAIN -c android.intent.category.HOME >/dev/null 2>&1 || true
   echo "HOME handed back to Amazon's launcher (dumbtv home stays installed: adb uninstall $PKG)"
   exit 0

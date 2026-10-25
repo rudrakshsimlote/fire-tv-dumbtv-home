@@ -17,6 +17,9 @@ final class Ui {
     static final int DIALOG = android.R.style.Theme_DeviceDefault_Dialog_Alert;
     static final Typeface LIGHT = Typeface.create("sans-serif-light", Typeface.NORMAL);
     static final Typeface MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
+    // A real Fraunces asset (SIL OFL 1.1) is staged at assets/fonts/Fraunces-Light.ttf and
+    // build.sh already packages it, for if a branded serif is wanted here later — not wired
+    // into any screen right now, by request.
 
     private Ui() {}
 
@@ -54,5 +57,26 @@ final class Ui {
         v.setTextColor(new ColorStateList(
                 new int[][] {{android.R.attr.state_focused}, {}},
                 new int[] {ink(accent), 0xD9FFFFFF}));
+    }
+
+    static final int GLASS_FILL = 0x1FFFFFFF;
+    static final int GLASS_EDGE = 0x2EFFFFFF;
+
+    /** A frosted-glass pill: translucent fill and a hairline edge. */
+    static GradientDrawable glass(float radius, float edge) {
+        GradientDrawable d = round(GLASS_FILL, radius);
+        d.setStroke(Math.max(1, Math.round(edge)), GLASS_EDGE);
+        return d;
+    }
+
+    /** Glass when idle, solid accent when focused. */
+    static void glassStyle(TextView v, int accent, float radius, float edge) {
+        StateListDrawable bg = new StateListDrawable();
+        bg.addState(new int[] {android.R.attr.state_focused}, round(accent, radius));
+        bg.addState(new int[0], glass(radius, edge));
+        v.setBackground(bg);
+        v.setTextColor(new ColorStateList(
+                new int[][] {{android.R.attr.state_focused}, {}},
+                new int[] {ink(accent), 0xF2FFFFFF}));
     }
 }

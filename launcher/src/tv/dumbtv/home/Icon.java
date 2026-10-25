@@ -9,7 +9,7 @@ import android.graphics.drawable.Drawable;
 
 /** Header button icons drawn in code (no icon font, no bitmaps): sliders and a gear. */
 final class Icon extends Drawable {
-    enum Kind { SLIDERS, GEAR }
+    enum Kind { SLIDERS, GEAR, ASK, PENCIL }
 
     private final Kind kind;
     private final int size;
@@ -53,6 +53,28 @@ final class Icon extends Drawable {
                 c.drawLine(x + s * 0.1f, ry, x + s * 0.9f, ry, line);
                 c.drawCircle(x + s * knobs[i], ry, s * 0.12f, fill);
             }
+        } else if (kind == Kind.ASK) {
+            android.graphics.RectF bubble = new android.graphics.RectF(x + s * 0.08f, y + s * 0.08f,
+                    x + s * 0.92f, y + s * 0.72f);
+            c.drawRoundRect(bubble, s * 0.2f, s * 0.2f, line);
+            android.graphics.Path tail = new android.graphics.Path();
+            tail.moveTo(x + s * 0.3f, y + s * 0.72f);
+            tail.lineTo(x + s * 0.24f, y + s * 0.92f);
+            tail.lineTo(x + s * 0.46f, y + s * 0.72f);
+            tail.close();
+            c.drawPath(tail, fill);
+            c.drawCircle(x + s * 0.34f, y + s * 0.4f, s * 0.045f, fill);
+            c.drawCircle(x + s * 0.5f, y + s * 0.4f, s * 0.045f, fill);
+            c.drawCircle(x + s * 0.66f, y + s * 0.4f, s * 0.045f, fill);
+        } else if (kind == Kind.PENCIL) {
+            android.graphics.Path pencil = new android.graphics.Path();
+            pencil.moveTo(x + s * 0.28f, y + s * 0.82f);
+            pencil.lineTo(x + s * 0.62f, y + s * 0.18f);
+            pencil.lineTo(x + s * 0.78f, y + s * 0.34f);
+            pencil.lineTo(x + s * 0.44f, y + s * 0.88f);
+            pencil.lineTo(x + s * 0.24f, y + s * 0.92f);
+            pencil.close();
+            c.drawPath(pencil, fill);
         } else {
             float cx = x + s / 2, cy = y + s / 2;
             c.drawCircle(cx, cy, s * 0.27f, line);

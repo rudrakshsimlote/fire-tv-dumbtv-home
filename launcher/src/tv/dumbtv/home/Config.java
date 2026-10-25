@@ -55,9 +55,9 @@ final class Config {
     static final Choice ACCENT = new Choice("accent", "Accent color", "blue",
             new String[] {"white", "blue", "cyan", "green", "amber", "red", "pink", "violet"},
             new String[] {"White", "Blue", "Cyan", "Green", "Amber", "Red", "Pink", "Violet"});
-    static final Choice TILES = new Choice("tiles", "Tile size", "medium",
-            new String[] {"small", "medium", "large"},
-            new String[] {"Small", "Medium", "Large"});
+    static final Choice TILES = new Choice("tiles", "Tile size", "auto",
+            new String[] {"auto", "small", "medium", "large"},
+            new String[] {"Auto (fit one row)", "Small", "Medium", "Large"});
     static final Choice LAYOUT = new Choice("layout", "Layout", "rows",
             new String[] {"rows", "grid"},
             new String[] {"Rows", "Grid"});
@@ -74,8 +74,8 @@ final class Config {
             new String[] {"auto", "tv", "home"},
             new String[] {"Automatic", "The TV's app", "dumbtv home"});
     static final Choice BACKGROUND = new Choice("background", "Background", "black",
-            new String[] {"black", "graphite", "midnight", "image", "adaptive", "adaptive-tint"},
-            new String[] {"Black", "Graphite", "Midnight", "Image file", "Adaptive solid", "Adaptive wallpaper tint"});
+            new String[] {"black", "graphite", "midnight", "image", "adaptive", "adaptive-tint", "gradient", "nature"},
+            new String[] {"Black", "Graphite", "Midnight", "Image file", "Adaptive solid", "Adaptive wallpaper tint", "Gradient (animated)", "Nature photos"});
     static final Choice DIM = new Choice("dim", "Image dim", "40",
             new String[] {"0", "20", "40", "60", "80"},
             new String[] {"0%", "20%", "40%", "60%", "80%"});
@@ -84,7 +84,17 @@ final class Config {
             new String[] {"off", "visit", "hourly", "daily", "daytime"},
             new String[] {"Off", "Every return home", "Every hour", "Every day", "By time of day"});
 
-    static final Choice[] CHOICES = {ACCENT, TILES, LAYOUT, LABELS, CLOCK, INPUTS, SWITCH, BACKGROUND, DIM, ROTATE};
+    static final Choice SAVER = new Choice("screensaver.home", "Screensaver on home screen", "30",
+            new String[] {"off", "30", "60", "120", "300"},
+            new String[] {"Off", "After 30 seconds", "After 1 minute", "After 2 minutes", "After 5 minutes"});
+
+    static final Choice[] CHOICES = {ACCENT, TILES, LAYOUT, LABELS, CLOCK, INPUTS, SWITCH, BACKGROUND, DIM, ROTATE, SAVER};
+
+    /** Seconds of no remote input on the home screen before the screensaver opens; 0 = off. */
+    int homeIdleSeconds() {
+        String v = get(SAVER);
+        return "off".equals(v) ? 0 : Integer.parseInt(v);
+    }
 
     /** Folder of wallpapers, next to home.conf, that Background › Image file rotates through. */
     static final String WALLPAPERS = "wallpapers";
@@ -93,7 +103,7 @@ final class Config {
     private static final int[] ACCENTS = {
         0xFFFFFFFF, 0xFF3D8BFF, 0xFF2BC4E8, 0xFF34C759, 0xFFFFB340, 0xFFFF5147, 0xFFFF5C9D, 0xFFA07CFF,
     };
-    private static final int[] BACKGROUNDS = {0xFF000000, 0xFF141518, 0xFF0B1220, 0xFF000000, 0xFF141518, 0xFF141518};
+    private static final int[] BACKGROUNDS = {0xFF000000, 0xFF141518, 0xFF0B1220, 0xFF000000, 0xFF141518, 0xFF141518, 0xFF0A0A0C, 0xFF07070A};
 
     private static Config instance;
 
@@ -241,6 +251,33 @@ final class Config {
     static int period() {
         int h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY);
         return h >= 6 && h < 13 ? 0 : h >= 13 && h < 20 ? 1 : 2;
+    }
+
+    /**
+     * Plain latitude/longitude set once in home.conf (weather.lat / weather.lon), never detected
+     * automatically: there is no location permission anywhere in this app. Weather is off until
+     * both are set.
+     */
+    String weatherLat() {
+        return get("weather.lat", "");
+    }
+
+    String weatherLon() {
+        return get("weather.lon", "");
+    }
+
+    boolean weatherEnabled() {
+        return !weatherLat().isEmpty() && !weatherLon().isEmpty();
+    }
+
+    /** Screensaver caption, set as screensaver.caption in home.conf; empty shows no caption. */
+    String screensaverCaption() {
+        return get("screensaver.caption", "");
+    }
+
+    /** Screensaver photo: screensaver.jpg next to home.conf. */
+    File screensaverPhoto() {
+        return new File(dir, "screensaver.jpg");
     }
 
     private static final String[][] PERIOD_WORDS = {

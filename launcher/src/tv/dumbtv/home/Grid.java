@@ -16,12 +16,17 @@ import android.view.ViewGroup;
 final class Grid extends ViewGroup {
     private final int hGap, vGap;
 
+    /** Horizontal gap between tiles; Home's auto tile size divides the row width with it. */
+    static int gap(Context c) {
+        return Ui.dp(c, 28);
+    }
+
     Grid(Context c) {
         super(c);
         setClipChildren(false);
         setClipToPadding(false);
-        hGap = Ui.dp(c, 18);
-        vGap = Ui.dp(c, 18);
+        hGap = gap(c);
+        vGap = Ui.dp(c, 30);
     }
 
     private int columns(int availableWidth, int childWidth) {

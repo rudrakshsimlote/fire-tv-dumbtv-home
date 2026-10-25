@@ -3,6 +3,7 @@ package tv.dumbtv.home;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
+import android.content.Intent;
 import android.graphics.drawable.StateListDrawable;
 import android.media.tv.TvInputManager;
 import android.os.Bundle;
@@ -36,7 +37,14 @@ public final class Options extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.setFocusable(false);
         scroll.setVerticalScrollBarEnabled(false);
-        scroll.setBackgroundColor(0xFF0C0C0E);
+        // A quiet version of the home screen's own dark gradient: this screen doesn't animate,
+        // but it shouldn't look like a different app either.
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setGradientType(android.graphics.drawable.GradientDrawable.RADIAL_GRADIENT);
+        bg.setGradientCenter(0.25f, 0.12f);
+        bg.setGradientRadius(dp(900));
+        bg.setColors(new int[] {0xFF17181D, 0xFF07070A});
+        scroll.setBackground(bg);
         LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
         list.setPadding(dp(56), dp(40), dp(56), dp(40));
@@ -47,15 +55,42 @@ public final class Options extends Activity {
         title.setPadding(dp(16), 0, 0, dp(20));
         list.addView(title);
 
-        for (Config.Choice c : Config.CHOICES) list.addView(choice(c));
+        list.addView(section("Look"));
+        for (Config.Choice c : new Config.Choice[] {Config.ACCENT, Config.TILES, Config.LAYOUT,
+                Config.LABELS, Config.CLOCK, Config.BACKGROUND, Config.DIM, Config.ROTATE}) {
+            list.addView(choice(c));
+        }
         list.addView(action("Next wallpaper", () -> {
             cfg.nextWallpaper();
             refresh();
         }));
-        list.addView(gap());
+        list.addView(action("Photo credits", () -> {
+            // Nature photos are CC BY / CC BY-SA: credit each photographer, licence and source.
+            java.io.File f = new java.io.File(new java.io.File(cfg.dir, "nature"), "credits.txt");
+            StringBuilder text = new StringBuilder();
+            try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(
+                    new java.io.FileInputStream(f), java.nio.charset.StandardCharsets.UTF_8))) {
+                for (String line; (line = r.readLine()) != null; ) text.append(line).append('\n');
+            } catch (java.io.IOException e) {
+                text.append("No nature photos are installed.");
+            }
+            new AlertDialog.Builder(this).setTitle("Photo credits").setMessage(text)
+                    .setPositiveButton("Close", null).show();
+        }));
+
+        list.addView(section("Home screen"));
+        list.addView(choice(Config.INPUTS));
+        list.addView(choice(Config.SWITCH));
         list.addView(action("Apps on home screen", () -> pick(Catalog.APPS)));
         list.addView(action("Inputs on home screen", () -> pick(Catalog.INPUTS)));
         list.addView(action("Reset order, names and hidden tiles", this::reset));
+
+        list.addView(section("Screensaver"));
+        list.addView(choice(Config.SAVER));
+        list.addView(action("Show screensaver", () ->
+                startActivity(new Intent(this, ScreensaverActivity.class))));
+
+        list.addView(gap());
         list.addView(action("Open Amazon's home screen", () -> {
             Guard.amazon(this);
             finish();
@@ -69,7 +104,8 @@ public final class Options extends Activity {
                 + "\nSeveral wallpapers: put them in " + Config.WALLPAPERS + "/ with any names, and pick a rotation"
                 + "\nThen pick Background › Image file or Adaptive wallpaper tint. No permission is needed"
                 + "\nAdaptive wallpaper tint shows graphite until you add a wallpaper"
-                + "\nNo internet permission. No tracking, no ads, no accounts.");
+                + "\nNo tracking, no ads, no accounts. Weather is the only network request, and"
+                + "\nonly runs when weather.lat and weather.lon are set in that settings file.");
         list.addView(about);
 
         setContentView(scroll);
@@ -81,6 +117,18 @@ public final class Options extends Activity {
         super.onResume();
         cfg.refresh();
         refresh();
+    }
+
+    /**
+     * Options lives in the home screen's task, and the Fire OS 6 Keeper returns to dumbtv by
+     * bringing that whole task forward, so a HOME press from here used to land back on Options.
+     * Options only ever shows dialogs (never other activities), so closing it whenever it leaves
+     * the screen makes HOME always land on the home screen.
+     */
+    @Override
+    protected void onStop() {
+        super.onStop();
+        finish();
     }
 
     private void refresh() {
@@ -174,6 +222,19 @@ public final class Options extends Activity {
     private View gap() {
         View v = new View(this);
         v.setLayoutParams(new LinearLayout.LayoutParams(1, dp(18)));
+        return v;
+    }
+
+    /** A section header, in the same faint tracked-uppercase style as a home screen row's name. */
+    private View section(String name) {
+        TextView v = Ui.text(this, 12, Ui.FAINT, Ui.MEDIUM);
+        v.setText(name.toUpperCase(java.util.Locale.ROOT));
+        v.setLetterSpacing(0.14f);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(WRAP, WRAP);
+        lp.topMargin = dp(22);
+        lp.bottomMargin = dp(4);
+        lp.leftMargin = dp(16);
+        v.setLayoutParams(lp);
         return v;
     }
 

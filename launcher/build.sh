@@ -25,6 +25,10 @@ BT=$(find "$SDK/build-tools" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort 
 [[ -f $JAR ]] || { echo "error: $JAR missing — sdkmanager 'platforms;android-$MIN_SDK'" >&2; exit 1; }
 [[ -x $BT/aapt2 ]] || { echo "error: no build-tools in $SDK — sdkmanager 'build-tools;34.0.0'" >&2; exit 1; }
 
+# On Windows, d8 and apksigner ship as .bat wrappers (not bare executables like aapt2/zipalign).
+d8() { if [[ -f "$BT/d8.bat" ]]; then "$BT/d8.bat" "$@"; else "$BT/d8" "$@"; fi; }
+apksigner() { if [[ -f "$BT/apksigner.bat" ]]; then "$BT/apksigner.bat" "$@"; else "$BT/apksigner" "$@"; fi; }
+
 JDK17_PATHS=(/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home /usr/lib/jvm/java-17-openjdk)
 javac_major() { "$1/bin/javac" -version 2>&1 | sed -n 's/^javac \([0-9]*\).*/\1/p'; }
 
@@ -68,18 +72,38 @@ mkdir -p "$WORK/gen" "$WORK/classes" build
   --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" \
   --java "$WORK/gen" -o "$WORK/app.apk"
 
-find src "$WORK/gen" -name '*.java' > "$WORK/sources.txt"
+# Assets (e.g. the Fraunces font) are not part of aapt2's resource compile step: add the folder's
+# files into the APK directly, preserving the assets/... path Android's AssetManager expects.
+if [[ -d assets ]]; then
+  find assets -type f -print0 | xargs -0 "$JAVA_HOME/bin/jar" uf "$WORK/app.apk"
+fi
+
+# cygpath -w rewrites POSIX paths to native Windows paths for response files read directly by
+# the native javac.exe/d8.exe (Git Bash auto-translates argv for native tools, not file content).
+if command -v cygpath >/dev/null 2>&1; then
+  find src "$WORK/gen" -name '*.java' | cygpath -wf - > "$WORK/sources.txt"
+else
+  find src "$WORK/gen" -name '*.java' > "$WORK/sources.txt"
+fi
 "$JAVA_HOME/bin/javac" --release 8 -Xlint:all -Xlint:-options -Werror -encoding UTF-8 \
   -classpath "$JAR" -d "$WORK/classes" @"$WORK/sources.txt"
 
-find "$WORK/classes" -name '*.class' > "$WORK/classes.txt"
-"$BT/d8" --release --min-api "$MIN_SDK" --lib "$JAR" --output "$WORK" @"$WORK/classes.txt"
-(cd "$WORK" && zip -q -X app.apk classes.dex)
+if command -v cygpath >/dev/null 2>&1; then
+  find "$WORK/classes" -name '*.class' | cygpath -wf - > "$WORK/classes.txt"
+else
+  find "$WORK/classes" -name '*.class' > "$WORK/classes.txt"
+fi
+d8 --release --min-api "$MIN_SDK" --lib "$JAR" --output "$WORK" @"$WORK/classes.txt"
+if command -v zip >/dev/null 2>&1; then
+  (cd "$WORK" && zip -q -X app.apk classes.dex)
+else
+  (cd "$WORK" && "$JAVA_HOME/bin/jar" uf app.apk classes.dex)
+fi
 
 "$BT/zipalign" -f -p 4 "$WORK/app.apk" "$WORK/aligned.apk"
-"$BT/apksigner" sign --ks "$KEYSTORE" --ks-pass "pass:$KEYPASS" --key-pass "pass:$KEYPASS" \
+apksigner sign --ks "$KEYSTORE" --ks-pass "pass:$KEYPASS" --key-pass "pass:$KEYPASS" \
   --out build/dumbtv-home.apk "$WORK/aligned.apk"
-"$BT/apksigner" verify build/dumbtv-home.apk
+apksigner verify build/dumbtv-home.apk
 
 perms=$("$BT/aapt2" dump permissions build/dumbtv-home.apk | grep -c 'uses-permission' || true)
 printf 'built build/dumbtv-home.apk  %s bytes  %s uses-permission entries\n' \

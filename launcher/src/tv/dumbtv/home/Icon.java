@@ -1,0 +1,84 @@
+package tv.dumbtv.home;
+
+import android.graphics.Canvas;
+import android.graphics.ColorFilter;
+import android.graphics.Paint;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
+import android.graphics.drawable.Drawable;
+
+/** Header button icons drawn in code (no icon font, no bitmaps): sliders and a gear. */
+final class Icon extends Drawable {
+    enum Kind { SLIDERS, GEAR }
+
+    private final Kind kind;
+    private final int size;
+    private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    Icon(Kind kind, int size) {
+        this.kind = kind;
+        this.size = size;
+        line.setStyle(Paint.Style.STROKE);
+        line.setStrokeCap(Paint.Cap.ROUND);
+        line.setStrokeWidth(Math.max(2f, size * 0.09f));
+        setColor(0xF2FFFFFF);
+        setBounds(0, 0, size, size);
+    }
+
+    void setColor(int color) {
+        line.setColor(color);
+        fill.setColor(color);
+        invalidateSelf();
+    }
+
+    @Override
+    public int getIntrinsicWidth() {
+        return size;
+    }
+
+    @Override
+    public int getIntrinsicHeight() {
+        return size;
+    }
+
+    @Override
+    public void draw(Canvas c) {
+        Rect b = getBounds();
+        float s = b.width(), x = b.left, y = b.top;
+        if (kind == Kind.SLIDERS) {
+            float[] rows = {0.22f, 0.5f, 0.78f}, knobs = {0.34f, 0.66f, 0.44f};
+            for (int i = 0; i < 3; i++) {
+                float ry = y + s * rows[i];
+                c.drawLine(x + s * 0.1f, ry, x + s * 0.9f, ry, line);
+                c.drawCircle(x + s * knobs[i], ry, s * 0.12f, fill);
+            }
+        } else {
+            float cx = x + s / 2, cy = y + s / 2;
+            c.drawCircle(cx, cy, s * 0.27f, line);
+            c.drawCircle(cx, cy, s * 0.09f, fill);
+            for (int i = 0; i < 8; i++) {
+                double a = Math.PI * 2 * i / 8;
+                float cos = (float) Math.cos(a), sin = (float) Math.sin(a);
+                c.drawLine(cx + cos * s * 0.34f, cy + sin * s * 0.34f, cx + cos * s * 0.45f, cy + sin * s * 0.45f, line);
+            }
+        }
+    }
+
+    @Override
+    public void setAlpha(int alpha) {
+        line.setAlpha(alpha);
+        fill.setAlpha(alpha);
+    }
+
+    @Override
+    public void setColorFilter(ColorFilter filter) {
+        line.setColorFilter(filter);
+        fill.setColorFilter(filter);
+    }
+
+    @Override
+    public int getOpacity() {
+        return PixelFormat.TRANSLUCENT;
+    }
+}

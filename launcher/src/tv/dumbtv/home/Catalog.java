@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.graphics.drawable.Drawable;
 import android.media.tv.TvContract;
 import android.media.tv.TvInputInfo;
 import android.media.tv.TvInputManager;
@@ -52,6 +53,11 @@ final class Catalog {
 
     /** Loads a banner, or an icon when the app ships no banner. Slow: call off the UI thread. */
     static void art(PackageManager pm, Item it) {
+        Drawable override = GlossyIcon.forPackage(it.id);
+        if (override != null) {
+            it.banner = override;
+            return;
+        }
         if (it.info == null) return;
         it.banner = it.info.loadBanner(pm);
         if (it.banner == null) it.icon = it.info.loadIcon(pm);

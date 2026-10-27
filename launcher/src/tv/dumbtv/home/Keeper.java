@@ -34,6 +34,8 @@ public final class Keeper extends Service {
     private Handler worker;
     private UsageStatsManager usage;
     private long lastLaunch;
+    private long lastLaunchAttempt;
+    private int failStreak;
     private String topClass;
 
     /** Lets Amazon's home stay on screen until the user opens another app, like Guard.pause(). */
@@ -122,12 +124,32 @@ public final class Keeper extends Service {
         if (top == null) return;
         if (!AMAZON_PKG.equals(top)) {
             if (!"com.android.systemui".equals(top) && !"android".equals(top)) paused = false;
+            failStreak = 0; // Amazon's home isn't even showing, so the takeover is holding
             return;
         }
         if (!AMAZON_HOME.equals(topClass)) return;
         if (paused) return;
         if (now - lastLaunch < DEBOUNCE_MS) return;
+        // Amazon's home is still the one showing well after our last attempt had time to take —
+        // moveToFront isn't sticking. A few of these in a row, not just one (which could just be
+        // ordinary multitasking mid-switch), is the real signal something changed underneath us.
+        if (lastLaunchAttempt != 0 && now - lastLaunchAttempt > 3000) {
+            failStreak++;
+            if (failStreak == 3) flagWatchdog();
+        }
+        lastLaunchAttempt = now;
         launch(now);
+    }
+
+    /** A plain marker file in the same folder home.conf lives in: Home checks for it on resume,
+     * shows the notice if it's there, and deletes it — so this fires again only after a fresh
+     * run of failures, not on every resume while the file happens to still exist. */
+    private void flagWatchdog() {
+        try {
+            java.io.File f = new java.io.File(getExternalFilesDir(null), "watchdog.flag");
+            f.createNewFile();
+        } catch (Throwable ignored) {
+        }
     }
 
     private String top(long now) {

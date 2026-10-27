@@ -18,6 +18,7 @@
          this app opens a network connection. See Options for the on/off switch. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.BLUETOOTH" />
 
     <application
         android:label="@string/app_name"

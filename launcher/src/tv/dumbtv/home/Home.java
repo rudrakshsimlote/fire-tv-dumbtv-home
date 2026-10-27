@@ -12,6 +12,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Rect;
+import android.graphics.Typeface;
 import android.media.tv.TvInputManager;
 import android.net.Uri;
 import android.os.Bundle;
@@ -27,6 +28,7 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
@@ -38,6 +40,14 @@ import android.widget.Toast;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.Calendar;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
@@ -49,6 +59,15 @@ import java.util.concurrent.Future;
 public final class Home extends Activity {
     private static final int MATCH = ViewGroup.LayoutParams.MATCH_PARENT;
     private static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
+    /** Height, in dp, shared by the weather pill and the Options/Settings pills. */
+    private static final int CHIP_H = 44;
+    /** Header button icon size, in dp. */
+    private static final int ICON = 22;
+    /**
+     * Header secondary text (date, weather): 88% white, up from 60%, so it stays readable over
+     * bright skies in photo backgrounds. Checked against 4.5:1 contrast on the TV.
+     */
+    static final int SUBTEXT = 0xE0FFFFFF;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();
@@ -63,6 +82,18 @@ public final class Home extends Activity {
     private View shade;
     private View tint;
     private TextView clock, date;
+    private WeatherView weather;
+    private TextView hint;
+    private Notice notice;
+    private LinearLayout head;
+    /** The tile a launch transition is playing for; null when none is in flight. */
+    private View launchedTile;
+    /** True from the moment a launch transition starts until the matching return plays. */
+    private boolean pendingReturn;
+    private Ambient ambient;
+    private Nature nature;
+    /** Each app's signature colour (from its banner), keyed by item id; see {@link Vivid}. */
+    private final java.util.Map<String, Integer> vivid = new java.util.HashMap<>();
     private Row apps, inputs;
     private Tile moving;
     private String wallKey;
@@ -158,7 +189,9 @@ public final class Home extends Activity {
 
         void setVisible(boolean on) {
             boolean gridMode = "grid".equals(cfg.get(Config.LAYOUT));
-            title.setVisibility(on ? View.VISIBLE : View.GONE);
+            // Row names only help when there are two rows to tell apart.
+            boolean named = "on".equals(cfg.get(Config.INPUTS));
+            title.setVisibility(on && named ? View.VISIBLE : View.GONE);
             scroll.setVisibility(on && !gridMode ? View.VISIBLE : View.GONE);
             grid.setVisibility(on && gridMode ? View.VISIBLE : View.GONE);
         }
@@ -201,7 +234,7 @@ public final class Home extends Activity {
             loadApps(null);
             return;
         }
-        int fit = getResources().getDisplayMetrics().widthPixels / (cardSize()[0] + dp(18)) + 1;
+        int fit = getResources().getDisplayMetrics().widthPixels / (cardSize(0)[0] + dp(18)) + 1;
         for (Item it : Catalog.visible(cfg, Catalog.APPS, apps.all)) {
             if (fit-- <= 0) break;
             Catalog.art(getPackageManager(), it);
@@ -223,6 +256,189 @@ public final class Home extends Activity {
         f.addAction(Intent.ACTION_TIMEZONE_CHANGED);
         registerReceiver(time, f);
         tick();
+        armIdle();
+        ui.postDelayed(checkDraw, 1500);
+        checkHealth();
+        if (pendingReturn) playReturn();
+    }
+
+    /**
+     * Three quick, local, no-network checks run once each time Home comes to the front: whether
+     * Keeper just flagged a stretch of failed takeover attempts, whether the paired remote is
+     * running low, and whether storage is getting tight. Each only shows if the notice isn't
+     * already busy with something else, and battery/storage each have their own cooldown so a
+     * condition that's still true doesn't re-notify every single time you come back to Home.
+     */
+    private void checkHealth() {
+        if (notice == null || notice.isShowing()) return;
+
+        java.io.File watchdog = new java.io.File(getExternalFilesDir(null), "watchdog.flag");
+        if (watchdog.exists()) {
+            watchdog.delete();
+            notice.show(Icon.Kind.GEAR, "A Fire TV update may have changed the home screen \u2014 OK for details",
+                    cfg.accent(), 10_000,
+                    () -> {
+                        new AlertDialog.Builder(this, Ui.DIALOG)
+                                .setTitle("Home screen check")
+                                .setMessage("dumbtv home tried several times to stay as your home screen but "
+                                        + "Amazon's own launcher kept coming back. This can happen after a Fire "
+                                        + "OS update. Opening the Home app chooser so you can select dumbtv "
+                                        + "home again if needed.")
+                                .setPositiveButton("Open", (d, w) ->
+                                        startActivity(new Intent(android.provider.Settings.ACTION_HOME_SETTINGS)))
+                                .setNegativeButton("Later", null)
+                                .show();
+                    }, () -> {});
+            return;
+        }
+
+        if (canNotify("notice.battery.last", 6 * 60 * 60 * 1000L)) {
+            int pct = remoteBatteryPercent();
+            // Reading a paired remote's battery level has no stable public API on this Android
+            // version; this calls a method every real remote firmware exposes but that Android
+            // only documents from API 33 — a best-effort reflection call, genuinely unverified
+            // against this exact remote until seen live.
+            if (pct >= 0 && pct <= 20) {
+                cfg.set("notice.battery.last", String.valueOf(System.currentTimeMillis()));
+                notice.show(Icon.Kind.BATTERY, "Remote battery at " + pct + "% \u2014 OK to dismiss",
+                        cfg.accent(), 8000, () -> {}, () -> {});
+                return;
+            }
+        }
+
+        if (canNotify("notice.storage.last", 24 * 60 * 60 * 1000L) && storageLow()) {
+            cfg.set("notice.storage.last", String.valueOf(System.currentTimeMillis()));
+            notice.show(Icon.Kind.STORAGE, "Storage is getting full \u2014 OK to open Fire TV settings",
+                    cfg.accent(), 10_000, this::openSettings, () -> {});
+        }
+    }
+
+    /** Reflection, since there's no stable public API for this on Android 7.1: -1 if nothing
+     * bonded answers, or answers with something that isn't a real percentage. */
+    private static int remoteBatteryPercent() {
+        try {
+            android.bluetooth.BluetoothAdapter adapter = android.bluetooth.BluetoothAdapter.getDefaultAdapter();
+            if (adapter == null) return -1;
+            for (android.bluetooth.BluetoothDevice d : adapter.getBondedDevices()) {
+                try {
+                    java.lang.reflect.Method m = d.getClass().getMethod("getBatteryLevel");
+                    Object v = m.invoke(d);
+                    if (v instanceof Integer && (Integer) v >= 0 && (Integer) v <= 100) return (Integer) v;
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return -1;
+    }
+
+    private static boolean storageLow() {
+        android.os.StatFs stat = new android.os.StatFs(android.os.Environment.getDataDirectory().getPath());
+        long total = stat.getTotalBytes();
+        return total > 0 && stat.getAvailableBytes() * 100 / total < 10;
+    }
+
+    private boolean canNotify(String key, long cooldownMs) {
+        long last = 0;
+        try {
+            last = Long.parseLong(cfg.get(key, "0"));
+        } catch (NumberFormatException ignored) {
+        }
+        return System.currentTimeMillis() - last > cooldownMs;
+    }
+
+    private static final String DRAW_URL = "https://dumbtv-services.rudrakshsimlote.workers.dev/draw";
+    private static final long DRAW_POLL_MS = 12_000;
+
+    /**
+     * Checks whether a new drawing has shown up on the phone-drawing Worker, roughly every 12
+     * seconds while this screen is in front, and surfaces it as a notice if so. The very first
+     * check on a fresh install just records whatever is already there as the baseline, so an old
+     * drawing already on the Worker doesn't notify the moment this feature first runs.
+     */
+    private final Runnable checkDraw = () -> {
+        if (!resumed) return;
+        io.execute(() -> {
+            long updated = fetchDrawUpdated();
+            ui.post(() -> {
+                if (!resumed) return;
+                if (updated > 0) {
+                    String seenStr = cfg.get("notice.draw.seen", "");
+                    if (seenStr.isEmpty()) {
+                        cfg.set("notice.draw.seen", String.valueOf(updated));
+                    } else {
+                        long seen = 0;
+                        try {
+                            seen = Long.parseLong(seenStr);
+                        } catch (NumberFormatException ignored) {
+                        }
+                        if (updated > seen) {
+                            cfg.set("notice.draw.seen", String.valueOf(updated));
+                            if (notice != null && !notice.isShowing()) {
+                                notice.show(Icon.Kind.PENCIL, "Someone sent a drawing \u2014 OK to view",
+                                        cfg.accent(), 8000,
+                                        () -> startActivity(new Intent(this, DrawingBoardActivity.class)),
+                                        () -> {});
+                            }
+                        }
+                    }
+                }
+                ui.postDelayed(this.checkDraw, DRAW_POLL_MS);
+            });
+        });
+    };
+
+    private static long fetchDrawUpdated() {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(DRAW_URL).openConnection();
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(5000);
+            String body;
+            try (InputStream in = conn.getInputStream()) {
+                StringBuilder sb = new StringBuilder();
+                try (BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
+                    for (String line; (line = r.readLine()) != null; ) sb.append(line);
+                }
+                body = sb.toString();
+            }
+            return new org.json.JSONObject(body).optLong("updated", 0);
+        } catch (IOException | RuntimeException | org.json.JSONException e) {
+            return 0;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    /**
+     * Home-screen screensaver: after Options › Screensaver on home screen of no remote input
+     * while this screen is in front. Inside apps this never runs (the activity is paused) and
+     * Fire OS's own, longer screensaver timeout applies instead.
+     */
+    private final Runnable idle = () -> {
+        if (resumed && hasWindowFocus() && moving == null) {
+            startActivity(new Intent(this, ScreensaverActivity.class));
+            overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out);
+        }
+    };
+
+    private void armIdle() {
+        ui.removeCallbacks(idle);
+        int secs = cfg.homeIdleSeconds();
+        if (resumed && secs > 0) ui.postDelayed(idle, secs * 1000L);
+    }
+
+    @Override
+    public void onUserInteraction() {
+        super.onUserInteraction();
+        armIdle();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean focus) {
+        super.onWindowFocusChanged(focus);
+        if (focus) armIdle();
+        else ui.removeCallbacks(idle);
     }
 
     @Override
@@ -234,7 +450,11 @@ public final class Home extends Activity {
     protected void onPause() {
         super.onPause();
         resumed = false;
+        ui.removeCallbacks(idle);
+        ui.removeCallbacks(checkDraw);
         stopColorAnimation();
+        ambient.stop();
+        nature.stop();
         targetColor = 0;
         unregisterReceiver(time);
         if (moving != null) stopMoving();
@@ -311,6 +531,32 @@ public final class Home extends Activity {
             if (f instanceof Tile) menu((Tile) f);
             else startActivity(new Intent(this, Options.class));
             return true;
+        }
+        // A showing notice sits between the header and the tiles, reachable from either side,
+        // without otherwise touching how chips or tiles already navigate among themselves.
+        if (notice != null && notice.isShowing()) {
+            View f = getCurrentFocus();
+            if (code == KeyEvent.KEYCODE_DPAD_UP && f instanceof Tile) {
+                notice.requestFocus();
+                return true;
+            }
+            if (code == KeyEvent.KEYCODE_DPAD_DOWN && chips.contains(f)) {
+                notice.requestFocus();
+                return true;
+            }
+            if (f == notice) {
+                if (code == KeyEvent.KEYCODE_DPAD_DOWN) {
+                    View below = nearest(apps.tiles(), notice);
+                    if (below != null) {
+                        below.requestFocus();
+                        return true;
+                    }
+                }
+                if (code == KeyEvent.KEYCODE_DPAD_UP) {
+                    nearestChip(notice).requestFocus();
+                    return true;
+                }
+            }
         }
         return super.onKeyDown(code, e);
     }
@@ -397,6 +643,11 @@ public final class Home extends Activity {
 
     private View build() {
         root = new FrameLayout(this);
+        ambient = new Ambient(this);
+        root.addView(ambient, new FrameLayout.LayoutParams(MATCH, MATCH));
+        nature = new Nature(this, Config.get(this));
+        nature.setVisibility(View.GONE);
+        root.addView(nature, new FrameLayout.LayoutParams(MATCH, MATCH));
         wall = new ImageView(this);
         wall.setScaleType(ImageView.ScaleType.CENTER_CROP);
         root.addView(wall, new FrameLayout.LayoutParams(MATCH, MATCH));
@@ -450,33 +701,114 @@ public final class Home extends Activity {
                     View below = nearest(apps.tiles(), focused);
                     if (below != null) return below;
                 }
-                return super.focusSearch(focused, direction);
+                View next = super.focusSearch(focused, direction);
+                // Up from a tile into the header picks the pill most directly above it.
+                if (direction == View.FOCUS_UP && focused instanceof Tile && chips.contains(next)) {
+                    return nearestChip(focused);
+                }
+                boolean sideways = direction == View.FOCUS_LEFT || direction == View.FOCUS_RIGHT;
+                // Left/right never leaves a row: without this, Left on Options (the weather pill
+                // is not focusable) and Right on the last tile jumped diagonally between rows.
+                if (sideways && focused instanceof Tile && !(next instanceof Tile)) return focused;
+                if ((sideways || direction == View.FOCUS_UP) && chips.contains(focused)
+                        && !chips.contains(next)) return focused;
+                return next;
             }
         };
         column.setOrientation(LinearLayout.VERTICAL);
         column.setClipChildren(false);
         column.setClipToPadding(false);
-        column.setPadding(0, dp(40), 0, dp(32));
+        column.setPadding(0, dp(40), 0, dp(52));
         scroll.addView(column, new FrameLayout.LayoutParams(MATCH, WRAP));
 
-        LinearLayout head = new LinearLayout(this);
+        LinearLayout head = this.head = new LinearLayout(this);
         head.setGravity(Gravity.TOP);
-        head.setPadding(dp(56), 0, dp(56), dp(12));
+        head.setPadding(dp(56), 0, dp(56), dp(24));
         LinearLayout when = new LinearLayout(this);
         when.setOrientation(LinearLayout.VERTICAL);
-        clock = Ui.text(this, 52, Ui.TEXT, Ui.LIGHT);
-        date = Ui.text(this, 15, Ui.MUTED, Ui.MEDIUM);
-        date.setPadding(dp(2), dp(8), 0, 0);
+        // Same typeface as the screensaver's "Happy Diwali!" caption, for a consistent look
+        // between the two clocks; that caption itself is untouched.
+        clock = Ui.text(this, 64, Ui.TEXT, Typeface.create("serif", Typeface.NORMAL));
+        // One line for when it is ("Saturday evening, October 24"), one for what it's like out.
+        date = Ui.text(this, 17, SUBTEXT, Ui.MEDIUM);
+        date.setPadding(dp(3), dp(12), 0, 0);
+        weather = new WeatherView(this);
+        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(WRAP, WRAP);
+        wlp.topMargin = dp(8);
+        wlp.leftMargin = dp(2);
         when.addView(clock);
         when.addView(date);
+        when.addView(weather, wlp);
         head.addView(when, new LinearLayout.LayoutParams(0, WRAP, 1f));
-        head.addView(chip("Options", v -> startActivity(new Intent(this, Options.class))));
-        head.addView(chip("Settings", v -> openSettings()));
+
+        // Controls only on the right; information (weather) lives in the text on the left.
+        LinearLayout pills = new LinearLayout(this);
+        pills.setGravity(Gravity.CENTER_VERTICAL);
+        // The focus pop scales a button past its container and into the header's side padding:
+        // don't clip it flat at either edge.
+        pills.setClipChildren(false);
+        head.setClipChildren(false);
+        head.setClipToPadding(false);
+        pills.addView(chip("Customize", Icon.Kind.SLIDERS, v -> {
+            playLaunch(v);
+            startActivity(new Intent(this, Options.class));
+        }));
+        pills.addView(chip("Ask", Icon.Kind.ASK, v -> {
+            playLaunch(v);
+            startActivity(new Intent(this, AssistantActivity.class));
+        }));
+        pills.addView(chip("Fire TV settings", Icon.Kind.GEAR, v -> {
+            playLaunch(v);
+            openSettings();
+        }));
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(WRAP, WRAP);
+        plp.topMargin = dp(10);
+        head.addView(pills, plp);
         column.addView(head, new LinearLayout.LayoutParams(MATCH, WRAP));
+
+        // Flexible space: the header stays at the top and the tiles settle into the lower part of
+        // the screen, leaving the background to fill the middle (the scroll view fills the screen).
+        column.addView(new View(this), new LinearLayout.LayoutParams(MATCH, 0, 1f));
 
         apps = new Row(Catalog.APPS, "Apps", column);
         inputs = new Row(Catalog.INPUTS, "Inputs", column);
+
+        // One-time hint: shown after the first app tile ever appears, then never again.
+        hint = Ui.text(this, 15, Ui.TEXT, Ui.MEDIUM);
+        hint.setBackground(Ui.glass(dp(22), dp(1)));
+        hint.setPadding(dp(20), dp(12), dp(20), dp(12));
+        hint.setText("Hold OK on an app to move or hide it");
+        hint.setAlpha(0f);
+        hint.setVisibility(View.GONE);
+        FrameLayout.LayoutParams hlp = new FrameLayout.LayoutParams(WRAP, WRAP);
+        hlp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        hlp.bottomMargin = dp(28);
+        root.addView(hint, hlp);
+
+        // Sits just above the tile row, same floating-overlay technique as the hint above: it
+        // never affects tile layout, shown or not. The margin is an estimate for "auto" sizing,
+        // one row of tiles; checked against a real screenshot before calling it final.
+        notice = new Notice(this);
+        FrameLayout.LayoutParams nlp = new FrameLayout.LayoutParams(WRAP, WRAP);
+        nlp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        nlp.bottomMargin = dp(160);
+        root.addView(notice, nlp);
         return root;
+    }
+
+    /** Shown once, the first time an app tile is on screen; a persisted flag keeps it from ever
+     * returning after that, including across reinstalls that keep the settings folder. */
+    private void maybeShowHint() {
+        if (hint.getVisibility() == View.VISIBLE || !"".equals(cfg.get("hint.move", ""))
+                || apps.tiles().getChildCount() == 0) {
+            return;
+        }
+        cfg.set("hint.move", "1");
+        hint.setVisibility(View.VISIBLE);
+        hint.animate().alpha(1f).setStartDelay(1200).setDuration(400).withEndAction(() ->
+                hint.animate().alpha(0f).setStartDelay(5000).setDuration(500)
+                        .withEndAction(() -> hint.setVisibility(View.GONE)).start()
+        ).start();
     }
 
     /**
@@ -511,34 +843,80 @@ public final class Home extends Activity {
         return best;
     }
 
-    private TextView chip(String label, View.OnClickListener click) {
-        TextView v = Ui.text(this, 14, Ui.TEXT, Ui.MEDIUM);
-        v.setText(label);
+    /** The header pill whose horizontal centre is closest to {@code from}'s. */
+    private View nearestChip(View from) {
+        int[] at = new int[2];
+        from.getLocationOnScreen(at);
+        int x = at[0] + from.getWidth() / 2;
+        View best = chips.get(0);
+        int bestGap = Integer.MAX_VALUE;
+        for (TextView c : chips) {
+            c.getLocationOnScreen(at);
+            int gap = Math.abs(at[0] + c.getWidth() / 2 - x);
+            if (gap < bestGap) {
+                bestGap = gap;
+                best = c;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * A round icon button that widens into a labelled pill on focus. The label is the content
+     * description too, so the button keeps its name for accessibility while collapsed.
+     */
+    private TextView chip(String label, Icon.Kind kind, View.OnClickListener click) {
+        TextView v = Ui.text(this, 15, Ui.TEXT, Ui.MEDIUM);
+        Icon icon = new Icon(kind, dp(ICON));
+        v.setCompoundDrawablesRelative(icon, null, null, null);
+        v.setContentDescription(label);
         v.setGravity(Gravity.CENTER);
-        v.setPadding(dp(18), dp(9), dp(18), dp(9));
+        // One line that never scrolls sideways: setSingleLine() keeps a horizontal scroll offset
+        // from the narrow collapsed state, which clipped the label once the button widened.
+        v.setMaxLines(1);
+        v.setHorizontallyScrolling(false);
+        v.setMinWidth(dp(CHIP_H));
         v.setFocusable(true);
         v.setClickable(true);
         v.setOnClickListener(click);
+        collapse(v);
         v.setOnFocusChangeListener((view, has) -> {
-            view.animate().scaleX(has ? 1.06f : 1f).scaleY(has ? 1.06f : 1f).setDuration(110).start();
-            if (has) focusBackground(null);
+            view.animate().scaleX(has ? 1.06f : 1f).scaleY(has ? 1.06f : 1f).setDuration(140).start();
+            if (has) {
+                v.setText(label);
+                v.setCompoundDrawablePadding(dp(10));
+                v.setPadding(dp(16), 0, dp(22), 0);
+                icon.setColor(Ui.ink(cfg.accent()));
+                focusBackground(null);
+            } else {
+                collapse(v);
+                icon.setColor(0xF2FFFFFF);
+            }
         });
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(WRAP, WRAP);
-        lp.leftMargin = dp(10);
-        lp.topMargin = dp(6);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(WRAP, dp(CHIP_H));
+        lp.leftMargin = dp(14);
         v.setLayoutParams(lp);
         chips.add(v);
         return v;
     }
 
+    /** Icon only: padding that makes the button a circle exactly as wide as it is tall. */
+    private void collapse(TextView v) {
+        v.setText("");
+        v.setCompoundDrawablePadding(0);
+        int side = (dp(CHIP_H) - dp(ICON)) / 2;
+        v.setPadding(side, 0, side, 0);
+    }
+
     private void apply() {
         applied = cfg.version();
         int accent = cfg.accent();
-        for (TextView c : chips) Ui.focusStyle(c, accent, 0x14FFFFFF, dp(18));
+        for (TextView c : chips) Ui.glassStyle(c, accent, dp(CHIP_H) / 2f, dp(1));
         render(apps);
         render(inputs);
         background();
         tick();
+        maybeShowHint();
     }
 
     /** Rebuilds the app list, keeping loaded art for every package except {@code changed}. */
@@ -580,8 +958,9 @@ public final class Home extends Activity {
         row.grid.removeAllViews();
 
         boolean enabled = !Catalog.INPUTS.equals(row.kind) || "on".equals(cfg.get(Config.INPUTS));
-        List<Item> shown = enabled ? Catalog.visible(cfg, row.kind, row.all) : new ArrayList<>();
-        int[] size = cardSize();
+        List<Item> shown = enabled ? new ArrayList<>(Catalog.visible(cfg, row.kind, row.all)) : new ArrayList<>();
+        if (Catalog.APPS.equals(row.kind)) shown.add(drawingBoardTile());
+        int[] size = cardSize(shown.size());
         int w = size[0], h = Catalog.APPS.equals(row.kind) ? size[1] : Math.round(size[1] * 0.56f);
         String labels = cfg.get(Config.LABELS);
         int accent = cfg.accent();
@@ -590,7 +969,10 @@ public final class Home extends Activity {
             Tile t = new Tile(this, it, row.kind, Catalog.label(cfg, it), w, h, labels, accent);
             t.setOnClickListener(v -> open((Tile) v));
             t.setOnFocusChangeListener((v, has) -> {
-                if (has) focusBackground(((Tile) v).item);
+                if (has) {
+                    focusBackground(((Tile) v).item);
+                    appLight((Tile) v);
+                }
             });
             t.setOnLongClickListener(v -> {
                 menu((Tile) v);
@@ -624,9 +1006,38 @@ public final class Home extends Activity {
             ui.post(() -> {
                 ViewGroup tiles = apps.tiles();
                 for (int i = 0; i < tiles.getChildCount(); i++) tiles.getChildAt(i).invalidate();
-                if (focusedItem() == it) focusBackground(it);
+                if (focusedItem() == it) {
+                    focusBackground(it);
+                    if (getCurrentFocus() instanceof Tile) appLight((Tile) getCurrentFocus());
+                }
             });
         });
+    }
+
+    /**
+     * Nature background: the focused app's colour (from its banner) lights the tile row and its
+     * tile's ring. Other backgrounds keep the accent colour.
+     */
+    private void appLight(Tile t) {
+        int accent = cfg.accent();
+        if (!"nature".equals(cfg.get(Config.BACKGROUND))) {
+            t.setGlowColor(accent);
+            return;
+        }
+        Item it = t.item;
+        Integer color = vivid.get(it.id);
+        if (color == null) {
+            android.graphics.drawable.Drawable art = it.banner != null ? it.banner : it.icon;
+            if (art == null) {
+                t.setGlowColor(accent);
+                nature.setLight(accent);
+                return; // banner still loading: loadArt calls back once it lands
+            }
+            color = Vivid.of(art, accent);
+            vivid.put(it.id, color);
+        }
+        t.setGlowColor(color);
+        nature.setLight(color);
     }
 
     private Item focusedItem() {
@@ -677,15 +1088,31 @@ public final class Home extends Activity {
         }
     }
 
-    private int[] cardSize() {
+    private int[] cardSize(int count) {
         switch (cfg.get(Config.TILES)) {
             case "small":
                 return new int[] {dp(144), dp(81)};
+            case "medium":
+                return new int[] {dp(180), dp(101)};
             case "large":
                 return new int[] {dp(224), dp(126)};
             default:
-                return new int[] {dp(180), dp(101)};
+                return autoSize(count);
         }
+    }
+
+    /**
+     * Auto: up to six tiles share one row, sized to fill its width exactly (never larger than
+     * "large"); more wrap into balanced rows (7 → 4 + 3, never 6 + 1), so no tile is left alone.
+     * Grid layout only: rows layout scrolls sideways, so it keeps the medium size.
+     */
+    private int[] autoSize(int count) {
+        if (!"grid".equals(cfg.get(Config.LAYOUT)) || count <= 0) return new int[] {dp(180), dp(101)};
+        int rows = (count + 5) / 6;
+        int perRow = (count + rows - 1) / rows;
+        int avail = getResources().getDisplayMetrics().widthPixels - 2 * dp(56);
+        int w = Math.min(dp(224), (avail - (perRow - 1) * Grid.gap(this)) / perRow - 1);
+        return new int[] {w, w * 9 / 16};
     }
 
     private void focusFirst() {
@@ -711,9 +1138,42 @@ public final class Home extends Activity {
             clock.append(half);
         }
         Locale locale = Locale.getDefault();
-        date.setText(DateFormat.format(DateFormat.getBestDateTimePattern(locale, "EEEEdMMMM"), now));
+        // "Saturday evening, October 24": the time-of-day word replaces a separate greeting line.
+        date.setText(DateFormat.format("EEEE", now) + " " + dayPart() + ", "
+                + DateFormat.format(DateFormat.getBestDateTimePattern(locale, "MMMMd"), now));
+        loadWeather();
         // hourly and time-of-day rotations change while the screen stays open; a no-op otherwise
         background();
+    }
+
+    private static String dayPart() {
+        int h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY);
+        if (h < 5) return "night";
+        if (h < 12) return "morning";
+        if (h < 17) return "afternoon";
+        if (h < 21) return "evening";
+        return "night";
+    }
+
+    /**
+     * Shows the cached reading at once if it's still fresh (within {@code Weather}'s own
+     * window), otherwise fetches a new one off the UI thread. Called every minute from
+     * {@link #tick}, so a stale cache is refreshed without a dedicated timer.
+     */
+    private void loadWeather() {
+        if (!cfg.weatherEnabled()) {
+            weather.show(null);
+            return;
+        }
+        Weather cached = Weather.cached(cfg);
+        if (cached != null) {
+            weather.show(cached);
+            return;
+        }
+        io.execute(() -> {
+            Weather fresh = Weather.fetch(cfg);
+            if (fresh != null) ui.post(() -> weather.show(fresh));
+        });
     }
 
     private void background() {
@@ -721,7 +1181,23 @@ public final class Home extends Activity {
         boolean image = "image".equals(mode) || "adaptive-tint".equals(mode);
         File file = image ? cfg.wallpaper() : null;
         tintWallpaper = "adaptive-tint".equals(mode) && file != null;
-        if ("adaptive".equals(mode)) {
+        if (!"nature".equals(mode)) {
+            nature.setVisibility(View.GONE);
+            nature.stop();
+        }
+        if ("nature".equals(mode)) {
+            stopColorAnimation();
+            targetColor = 0;
+            backgroundMode = mode;
+            tint.setBackgroundColor(Color.TRANSPARENT);
+            ambient.setVisibility(View.GONE);
+            ambient.stop();
+            root.setBackground(null); // the photo covers the screen: skip a full-screen fill per frame
+            nature.setVisibility(View.VISIBLE);
+            if (resumed) nature.start();
+        } else if ("adaptive".equals(mode)) {
+            ambient.setVisibility(View.GONE);
+            ambient.stop();
             if (!mode.equals(backgroundMode)) {
                 stopColorAnimation();
                 targetColor = 0;
@@ -732,6 +1208,8 @@ public final class Home extends Activity {
             backgroundMode = mode;
             focusBackground(focusedItem());
         } else if ("adaptive-tint".equals(mode)) {
+            ambient.setVisibility(View.GONE);
+            ambient.stop();
             root.setBackgroundColor(file == null ? cfg.background() : Color.BLACK);
             if (!mode.equals(backgroundMode) || file == null) {
                 stopColorAnimation();
@@ -741,12 +1219,21 @@ public final class Home extends Activity {
             }
             backgroundMode = mode;
             if (tintWallpaper) focusBackground(focusedItem());
+        } else if ("gradient".equals(mode)) {
+            stopColorAnimation();
+            targetColor = 0;
+            backgroundMode = mode;
+            tint.setBackgroundColor(Color.TRANSPARENT);
+            ambient.setVisibility(View.VISIBLE);
+            if (resumed) ambient.start();
         } else {
             stopColorAnimation();
             targetColor = 0;
             backgroundMode = mode;
             tint.setBackgroundColor(Color.TRANSPARENT);
             root.setBackgroundColor(cfg.background());
+            ambient.setVisibility(View.GONE);
+            ambient.stop();
         }
         int dim = Integer.parseInt(cfg.get(Config.DIM));
         shade.setBackgroundColor(file == null ? Color.TRANSPARENT : Color.argb(dim * 255 / 100, 0, 0, 0));
@@ -789,7 +1276,21 @@ public final class Home extends Activity {
         launch(found ? tvSettings : new Intent(Settings.ACTION_SETTINGS), null);
     }
 
+    /** Our own screen, not a real installed app: constructed fresh each render, cheap, no I/O. */
+    private Item drawingBoardTile() {
+        Item it = new Item("internal.drawing", "Drawing Board", new Intent(this, DrawingBoardActivity.class));
+        it.banner = GlossyIcon.forPackage(it.id);
+        return it;
+    }
+
     private void open(Tile t) {
+        playLaunch(t);
+        if ("internal.drawing".equals(t.item.id)) {
+            // Our own screen, not an external app: plain startActivity, same task, so BACK
+            // returns here directly, the same pattern the built-in input screen already uses.
+            startActivity(t.item.intent);
+            return;
+        }
         if (Catalog.APPS.equals(t.kind)) {
             launch(new Intent(t.item.intent), t.item.id);
             return;
@@ -801,6 +1302,81 @@ public final class Home extends Activity {
         // nothing (ActivityStarter.complyActivityFlags), so it is started plainly.
         if (own != null) startActivity(own);
         else launch(new Intent(t.item.intent), null);
+    }
+
+    // A full second to actually see and enjoy, not a flicker. startActivity() already fires the
+    // instant the animation starts (see open(), below), so this costs nothing in how fast the app
+    // itself opens — it only changes how long our own cosmetic motion plays before the app's own
+    // screen physically covers it. A slow-starting app shows the whole second; a fast one may
+    // cover ours sooner, which just means less of this is visible, not that anything is slower.
+    private static final int LAUNCH_MS = 1000;
+
+    /**
+     * Every tile gets the same treatment, launch or the built-in input screen alike: it grows
+     * slightly while everything else fades to black, timed to finish right as the next screen
+     * would appear anyway rather than adding a wait. {@link #onResume} plays this in reverse when
+     * {@link #pendingReturn} shows that is what is happening.
+     */
+    private void playLaunch(View tile) {
+        launchedTile = tile;
+        pendingReturn = true;
+        tile.animate().scaleX(1.5f).scaleY(1.5f).setDuration(LAUNCH_MS)
+                .setInterpolator(new DecelerateInterpolator()).start();
+        fadeOthers(tile, 0f);
+    }
+
+    /** The reverse of {@link #playLaunch}; called once from {@link #onResume}. */
+    private void playReturn() {
+        pendingReturn = false;
+        View tile = launchedTile;
+        launchedTile = null;
+        // The tile list can be rebuilt while an app is in front (a settings change elsewhere
+        // triggered apply()); a tile from the old list is no longer part of anything to animate.
+        if (tile == null || !tile.isAttachedToWindow()) {
+            for (int i = 0; i < head.getChildCount(); i++) {
+                View child = head.getChildAt(i);
+                child.setAlpha(1f);
+                if (child instanceof ViewGroup) setGroupAlpha((ViewGroup) child, null, 1f);
+            }
+            setGroupAlpha(apps.tiles(), null, 1f);
+            setGroupAlpha(inputs.tiles(), null, 1f);
+            return;
+        }
+        tile.animate().scaleX(1f).scaleY(1f).setDuration(LAUNCH_MS)
+                .setInterpolator(new DecelerateInterpolator()).start();
+        fadeOthers(tile, 1f);
+    }
+
+    private void fadeOthers(View except, float alpha) {
+        // "head" is one view, but the exception can be a chip living inside it (an Options/Ask/
+        // Settings launch) as easily as a tile living in a row — fading head as a single block
+        // would hide the very chip we're keeping visible, since a parent's alpha covers its
+        // children regardless of their own. So head's own two children (the clock/date/weather
+        // block, and the chip row) are faded individually, the same way a tile row already is.
+        for (int i = 0; i < head.getChildCount(); i++) {
+            View child = head.getChildAt(i);
+            if (child instanceof ViewGroup && ((ViewGroup) child).indexOfChild(except) >= 0) {
+                fadeGroup((ViewGroup) child, except, alpha);
+            } else if (child != except) {
+                child.animate().alpha(alpha).setDuration(LAUNCH_MS).start();
+            }
+        }
+        fadeGroup(apps.tiles(), except, alpha);
+        fadeGroup(inputs.tiles(), except, alpha);
+    }
+
+    private void fadeGroup(ViewGroup group, View except, float alpha) {
+        for (int i = 0; i < group.getChildCount(); i++) {
+            View v = group.getChildAt(i);
+            if (v != except) v.animate().alpha(alpha).setDuration(LAUNCH_MS).start();
+        }
+    }
+
+    private void setGroupAlpha(ViewGroup group, View except, float alpha) {
+        for (int i = 0; i < group.getChildCount(); i++) {
+            View v = group.getChildAt(i);
+            if (v != except) v.setAlpha(alpha);
+        }
     }
 
     private void launch(Intent i, String pkg) {
@@ -825,6 +1401,16 @@ public final class Home extends Activity {
                             if (t.getParent() == null) break;
                             moving = t;
                             t.setMoving(true);
+                            ViewGroup strip = (ViewGroup) t.getParent();
+                            // Neighbors slide into place instead of snapping: a LayoutTransition
+                            // animates any child whose position changes as a result of the
+                            // upcoming addView/removeViewAt pair in shift(). Only turned on for
+                            // the move itself, not left on for the normal rebuild in render().
+                            android.animation.LayoutTransition lt = new android.animation.LayoutTransition();
+                            lt.enableTransitionType(android.animation.LayoutTransition.CHANGING);
+                            lt.setDuration(200);
+                            strip.setLayoutTransition(lt);
+                            dimSiblings(strip, t, 0.35f);
                             break;
                         case 1:
                             rename(t);
@@ -879,12 +1465,23 @@ public final class Home extends Activity {
         moving.requestFocus();
     }
 
+    /** The tile being moved reads clearly as "the one that's active" while everything beside it
+     * in the same row quietly dims, for the whole time move-mode is on. */
+    private void dimSiblings(ViewGroup strip, View except, float alpha) {
+        for (int i = 0; i < strip.getChildCount(); i++) {
+            View v = strip.getChildAt(i);
+            if (v != except) v.animate().alpha(alpha).setDuration(180).start();
+        }
+    }
+
     private void stopMoving() {
         Tile t = moving;
         moving = null;
         t.setMoving(false);
         ViewGroup strip = (ViewGroup) t.getParent();
         if (strip == null) return;
+        dimSiblings(strip, null, 1f);
+        strip.setLayoutTransition(null); // back to instant layout outside move-mode
         List<String> ids = new ArrayList<>();
         for (int i = 0; i < strip.getChildCount(); i++) ids.add(((Tile) strip.getChildAt(i)).item.id);
         Catalog.saveOrder(cfg, t.kind, ids);

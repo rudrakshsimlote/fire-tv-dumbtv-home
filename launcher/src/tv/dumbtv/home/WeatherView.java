@@ -41,9 +41,17 @@ final class WeatherView extends View {
         sky = w.sky;
         String place = Config.get(getContext()).get("weather.place", "").trim();
         text = w.tempF + "\u00b0 and " + word(w.sky) + (place.isEmpty() ? "" : " in " + place);
+        // The abrupt pop the instant the network call returns reads like a glitch; fading in
+        // once, the first time real data arrives, is the only moment this needs it — a later
+        // refresh just updates the same visible line, which doesn't need re-announcing.
+        boolean firstReveal = getVisibility() != VISIBLE;
         setVisibility(VISIBLE);
         requestLayout();
         invalidate();
+        if (firstReveal) {
+            setAlpha(0f);
+            animate().alpha(1f).setDuration(260).start();
+        }
     }
 
     private static String word(Weather.Sky s) {

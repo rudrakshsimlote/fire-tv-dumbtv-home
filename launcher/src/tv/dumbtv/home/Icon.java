@@ -9,7 +9,7 @@ import android.graphics.drawable.Drawable;
 
 /** Header button icons drawn in code (no icon font, no bitmaps): sliders and a gear. */
 final class Icon extends Drawable {
-    enum Kind { SLIDERS, GEAR, ASK, PENCIL }
+    enum Kind { SLIDERS, GEAR, ASK, PENCIL, BATTERY, STORAGE }
 
     private final Kind kind;
     private final int size;
@@ -75,6 +75,25 @@ final class Icon extends Drawable {
             pencil.lineTo(x + s * 0.24f, y + s * 0.92f);
             pencil.close();
             c.drawPath(pencil, fill);
+        } else if (kind == Kind.BATTERY) {
+            android.graphics.RectF body = new android.graphics.RectF(x + s * 0.08f, y + s * 0.26f,
+                    x + s * 0.8f, y + s * 0.74f);
+            c.drawRoundRect(body, s * 0.06f, s * 0.06f, line);
+            android.graphics.RectF cap = new android.graphics.RectF(x + s * 0.82f, y + s * 0.4f,
+                    x + s * 0.92f, y + s * 0.6f);
+            c.drawRoundRect(cap, s * 0.02f, s * 0.02f, fill);
+            // A low, near-empty fill reads clearly as "the battery is the thing being warned
+            // about" without needing a separate percentage drawn into the icon itself.
+            android.graphics.RectF level = new android.graphics.RectF(x + s * 0.14f, y + s * 0.32f,
+                    x + s * 0.3f, y + s * 0.68f);
+            c.drawRect(level, fill);
+        } else if (kind == Kind.STORAGE) {
+            for (int i = 0; i < 3; i++) {
+                float cy = y + s * (0.3f + i * 0.22f);
+                android.graphics.RectF disk = new android.graphics.RectF(x + s * 0.1f, cy,
+                        x + s * 0.9f, cy + s * 0.16f);
+                c.drawRoundRect(disk, s * 0.08f, s * 0.08f, line);
+            }
         } else {
             float cx = x + s / 2, cy = y + s / 2;
             c.drawCircle(cx, cy, s * 0.27f, line);

@@ -1,0 +1,31 @@
+# dumbtv home — example configuration.
+# Copy this to the device as home.conf and edit the values below, or use Options
+# on the TV itself (it writes the same file). Unknown keys are kept as-is.
+
+accent=blue
+tiles=auto
+layout=grid
+labels=never
+clock=auto
+inputs=off
+switch=auto
+background=nature
+dim=80
+rotate=off
+screensaver.home=30
+screensaver.caption=Happy Diwali!
+
+# Required for the weather line and for picking night/day nature photos correctly.
+# Replace with your own location — these are just placeholders (0,0 is off the
+# coast of west Africa, not anywhere near a real home).
+weather.lat=0.0000
+weather.lon=0.0000
+weather.place=Your Town
+
+# A comma-separated list of package names, in the order you want them shown.
+# Anything installed but not listed here is appended after, alphabetically.
+apps.order=com.netflix.ninja,com.amazon.firetv.youtube,com.spotify.tv.android
+
+# Package names to hide from the home screen entirely. See README for how to
+# find a package name for an app you want to add here.
+apps.hide=com.amazon.cloud9,com.amazon.firebat

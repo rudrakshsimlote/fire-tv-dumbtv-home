@@ -14,6 +14,7 @@ import android.graphics.drawable.Drawable;
 import android.media.tv.TvInputManager;
 import android.text.TextPaint;
 import android.text.TextUtils;
+import android.view.Choreographer;
 import android.view.View;
 import android.view.animation.DecelerateInterpolator;
 import android.view.animation.OvershootInterpolator;
@@ -47,6 +48,17 @@ final class Tile extends View {
     private boolean moving;
     private float focus;
     private ValueAnimator focusAnim;
+    // Gaining focus: clearly underdamped (damping ratio ~0.29), peaking ~140ms in at roughly 4% past
+    // FOCUS_SCALE before settling - the first tuning (ratio ~0.49) overshot under 2% and read as
+    // "barely noticeable" on the real TV. Losing focus: critically damped, so the tile you just left
+    // never dips below its normal size on the way back.
+    private static final float SPRING_STIFFNESS = 600f;
+    private static final float DAMPING_IN = 14f;
+    private static final float DAMPING_OUT = 49f;
+    private final Spring scaleSpring = new Spring(SPRING_STIFFNESS, DAMPING_IN);
+    private long lastFrameNanos;
+    private boolean springRunning;
+    private final Choreographer.FrameCallback springCallback = this::stepSpring;
 
     Tile(Context c, Item item, String kind, CharSequence title, int cardW, int cardH,
             String labels, int accent) {
@@ -64,6 +76,7 @@ final class Tile extends View {
         stroke = Ui.dp(c, 3);
         glowStep = Ui.dp(c, 3.5f);
         lift = Ui.dp(c, 8);
+        scaleSpring.snapTo(1f);
 
         fill.setColor(app ? 0xFF1E2026 : 0xFF17181B);
         ring.setStyle(Paint.Style.STROKE);
@@ -121,8 +134,14 @@ final class Tile extends View {
     @Override
     protected void onFocusChanged(boolean focused, int direction, Rect previous) {
         super.onFocusChanged(focused, direction, previous);
-        float s = focused ? FOCUS_SCALE : 1f;
-        animate().scaleX(s).scaleY(s).translationZ(focused ? lift : 0f)
+        scaleSpring.setDamping(focused ? DAMPING_IN : DAMPING_OUT);
+        scaleSpring.setTarget(focused ? FOCUS_SCALE : 1f);
+        if (!springRunning) {
+            springRunning = true;
+            lastFrameNanos = 0L;
+            Choreographer.getInstance().postFrameCallback(springCallback);
+        }
+        animate().translationZ(focused ? lift : 0f)
                 .setInterpolator(focused ? new OvershootInterpolator(1.6f) : new DecelerateInterpolator())
                 .setDuration(focused ? 260 : 170).start();
         if (focusAnim != null) focusAnim.cancel();
@@ -133,6 +152,36 @@ final class Tile extends View {
             invalidate();
         });
         focusAnim.start();
+    }
+
+    /** Drives scaleSpring one Choreographer frame at a time and re-posts itself until the
+     * spring settles — real elapsed time each frame, not an assumed fixed step, since a frame
+     * can occasionally take longer than 16ms on this hardware. */
+    private void stepSpring(long frameTimeNanos) {
+        if (!isAttachedToWindow()) {
+            springRunning = false;
+            return;
+        }
+        float dt = lastFrameNanos == 0L ? 1f / 60f
+                : Math.min(0.05f, (frameTimeNanos - lastFrameNanos) / 1_000_000_000f);
+        lastFrameNanos = frameTimeNanos;
+        boolean stillMoving = scaleSpring.step(dt);
+        setScaleX(scaleSpring.value());
+        setScaleY(scaleSpring.value());
+        if (stillMoving) {
+            Choreographer.getInstance().postFrameCallback(springCallback);
+        } else {
+            springRunning = false;
+        }
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        super.onDetachedFromWindow();
+        if (springRunning) {
+            Choreographer.getInstance().removeFrameCallback(springCallback);
+            springRunning = false;
+        }
     }
 
     @Override

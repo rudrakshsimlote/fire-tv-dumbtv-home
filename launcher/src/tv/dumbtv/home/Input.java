@@ -97,6 +97,17 @@ public final class Input extends Activity {
         return app.activityInfo != null && AMAZON_LIVE_TV.equals(app.activityInfo.packageName);
     }
 
+    /**
+     * Home pressed here: close this screen, so the home screen is what comes back. Without this,
+     * Keeper brings the launcher's task back to the front with this screen still on top of it.
+     * Only user-initiated leaving calls this (not a note or an app opened from the phone).
+     */
+    @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        finish();
+    }
+
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);

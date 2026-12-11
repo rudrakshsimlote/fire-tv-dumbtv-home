@@ -7,6 +7,10 @@
  * /ask    POST  TV sends a question { question: "..." }, gets back { answer }
  * /phone  GET   the phone's own drawing page (plain HTML/CSS/JS, no build step)
  * /check  POST  the phone page checks a family PIN before unlocking
+ * /apps   POST  TV publishes its home-screen apps { apps: [{ pkg, label }] }
+ * /apps   GET   phone page reads that list for its Send tab
+ * /send   POST  phone sends { type: "app", pkg } or { type: "note", text }
+ * /send   GET   TV polls for the latest command: { cmd, now }
  *
  * Access: every endpoint except /phone needs either the family PIN (X-Pin header, from the phone
  * page) or the TV's own key (X-TV-Key header, kept in the TV's home.conf as worker.key). Both live
@@ -51,6 +55,46 @@ export default {
     if (!ok) return json({ error: "PIN required" }, 401);
 
     if (url.pathname === "/check" && request.method === "POST") return json({ ok: true });
+
+    if (url.pathname === "/apps" && request.method === "POST") {
+      const body = await request.json();
+      const apps = (Array.isArray(body.apps) ? body.apps : [])
+        .filter(a => a && typeof a.pkg === "string" && typeof a.label === "string")
+        .slice(0, 60)
+        .map(a => ({ pkg: a.pkg.slice(0, 200), label: a.label.slice(0, 60) }));
+      await env.DRAWING.put("apps", JSON.stringify(apps));
+      return json({ ok: true, count: apps.length });
+    }
+
+    if (url.pathname === "/apps" && request.method === "GET") {
+      return json({ apps: JSON.parse((await env.DRAWING.get("apps")) || "[]") });
+    }
+
+    if (url.pathname === "/send" && request.method === "POST") {
+      const body = await request.json();
+      let cmd;
+      if (body.type === "app") {
+        // Only apps the TV itself published can be opened; anything else is refused here.
+        const apps = JSON.parse((await env.DRAWING.get("apps")) || "[]");
+        const app = apps.find(a => a.pkg === body.pkg);
+        if (!app) return json({ error: "not an app on the TV" }, 400);
+        cmd = { type: "app", pkg: app.pkg, label: app.label };
+      } else if (body.type === "note") {
+        const text = String(body.text || "").trim().slice(0, 80);
+        if (!text) return json({ error: "empty note" }, 400);
+        cmd = { type: "note", text };
+      } else {
+        return json({ error: "unknown type" }, 400);
+      }
+      cmd.id = Date.now();
+      await env.DRAWING.put("cmd", JSON.stringify(cmd));
+      return json({ ok: true, id: cmd.id });
+    }
+
+    if (url.pathname === "/send" && request.method === "GET") {
+      // "now" lets the TV judge a command's age by the Worker's clock, not its own.
+      return json({ cmd: JSON.parse((await env.DRAWING.get("cmd")) || "null"), now: Date.now() });
+    }
 
     if (url.pathname === "/draw" && request.method === "POST") {
       const body = await request.json();
@@ -145,6 +189,28 @@ const PHONE_PAGE = `<!doctype html>
   #pin:focus{border-color:#2563eb}
   #unlock{background:#2563eb;font-weight:600;min-width:200px}
   #lockMsg{min-height:20px;color:#f87171;font-size:14px}
+  /* Draw / Send tabs */
+  #tabs{flex:0 0 auto;display:flex;gap:8px;padding:10px 12px 8px;background:#111}
+  .tab{flex:1;background:#1c2028;color:#9ca3af;padding:11px;font-weight:600}
+  .tab.on{background:#2563eb;color:#fff}
+  #drawView{flex:1 1 auto;min-height:0;display:flex;flex-direction:column}
+  #drawView.off{display:none}
+  #sendView{flex:1 1 auto;min-height:0;overflow-y:auto;padding:14px 16px 24px;display:none;
+            font:15px system-ui;color:#e8eaf0;box-sizing:border-box}
+  #sendView.on{display:block}
+  .h{font:600 12px system-ui;color:#9ca3af;letter-spacing:.1em;text-transform:uppercase;margin:8px 0 10px}
+  #appGrid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin-bottom:26px}
+  .app{background:#1c2028;padding:18px 14px;font-weight:600;text-align:left;border-radius:14px;
+       overflow:hidden;text-overflow:ellipsis}
+  .app:active,.preset:active{background:#2563eb}
+  #note{width:100%;box-sizing:border-box;font:16px system-ui;padding:14px;border-radius:12px;
+        border:2px solid #2a3140;background:#161a22;color:#fff;outline:none;
+        -webkit-user-select:auto;user-select:auto}
+  #note:focus{border-color:#2563eb}
+  .presets{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 14px}
+  .preset{background:#1c2028;padding:10px 14px;border-radius:999px;font-size:14px}
+  #sendNote{width:100%;background:#2563eb;font-weight:600}
+  #sendStatus{min-height:20px;margin-top:14px;color:#9ca3af;text-align:center;font-size:14px}
 </style></head><body>
 <div id="lock">
   <h1>Draw for the TV</h1>
@@ -153,6 +219,22 @@ const PHONE_PAGE = `<!doctype html>
   <button id="unlock">Unlock</button>
   <div id="lockMsg"></div>
 </div>
+<div id="tabs"><button class="tab on" data-view="draw">Draw</button><button class="tab" data-view="send">Send</button></div>
+<div id="sendView">
+  <div class="h">Open on the TV</div>
+  <div id="appGrid"></div>
+  <div class="h">Send a note</div>
+  <input id="note" maxlength="80" placeholder="Type a short message" autocomplete="off">
+  <div class="presets">
+    <button class="preset">Dinner's ready!</button>
+    <button class="preset">Come downstairs</button>
+    <button class="preset">Time for bed</button>
+    <button class="preset">Pause it, I'm coming</button>
+  </div>
+  <button id="sendNote">Show on TV</button>
+  <div id="sendStatus"></div>
+</div>
+<div id="drawView">
 <div id="wrap"><canvas id="c"></canvas></div>
 <div id="tools">
   <button id="erase" aria-label="Eraser">
@@ -172,6 +254,7 @@ const PHONE_PAGE = `<!doctype html>
   <input type="range" id="size" min="2" max="40" value="6">
 </div>
 <div id="actions"><button id="clear">Clear</button><button id="send">Send to TV</button><span id="status"></span></div>
+</div>
 <script>
 // ---- family PIN -----------------------------------------------------------------------------
 // Kept in this phone's browser storage once it checks out. Storage can be blocked (private
@@ -194,6 +277,55 @@ async function tryPin(p){
 document.getElementById('unlock').onclick = () => { if (pinBox.value.length === 4) tryPin(pinBox.value); };
 pinBox.addEventListener('input', () => { if (pinBox.value.length === 4) tryPin(pinBox.value); });
 if (pin) lock.classList.add('hidden'); else showLock();
+
+// ---- Send tab: open apps and show notes on the TV ------------------------------------------------
+async function api(path, opts) {
+  opts = opts || {};
+  opts.headers = Object.assign({ 'x-pin': pin, 'content-type': 'application/json' }, opts.headers || {});
+  const r = await fetch(path, opts);
+  if (r.status === 401) { savePin(''); pin = ''; showLock('Enter the PIN again'); throw new Error('pin'); }
+  if (r.status === 429) throw new Error('locked');
+  return r;
+}
+const sendStatus = document.getElementById('sendStatus');
+function say(msg) { sendStatus.textContent = msg; clearTimeout(say.t); say.t = setTimeout(() => sendStatus.textContent = '', 2500); }
+async function send(cmd, okMsg) {
+  say('Sending...');
+  try {
+    const r = await api('/send', { method: 'POST', body: JSON.stringify(cmd) });
+    say(r.ok ? okMsg : 'Could not send');
+  } catch (e) { say(e.message === 'locked' ? 'Locked for 15 minutes' : e.message === 'pin' ? '' : 'No connection'); }
+}
+async function loadApps() {
+  const grid = document.getElementById('appGrid');
+  try {
+    const apps = (await (await api('/apps')).json()).apps || [];
+    grid.textContent = '';
+    if (!apps.length) { grid.textContent = 'Open the TV home screen once to list its apps here.'; return; }
+    for (const a of apps) {
+      const b = document.createElement('button');
+      b.className = 'app';
+      b.textContent = a.label;
+      b.onclick = () => send({ type: 'app', pkg: a.pkg }, 'Opening ' + a.label + ' on the TV');
+      grid.appendChild(b);
+    }
+  } catch (e) { if (e.message !== 'pin') grid.textContent = 'Could not load the TV\'s apps'; }
+}
+const noteBox = document.getElementById('note');
+document.querySelectorAll('.preset').forEach(p => p.onclick = () => { noteBox.value = p.textContent; });
+document.getElementById('sendNote').onclick = () => {
+  const text = noteBox.value.trim();
+  if (!text) { say('Type a message first'); return; }
+  send({ type: 'note', text }, 'Shown on the TV');
+  noteBox.value = '';
+};
+document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
+  document.querySelectorAll('.tab').forEach(x => x.classList.toggle('on', x === t));
+  const sendOn = t.dataset.view === 'send';
+  document.getElementById('sendView').classList.toggle('on', sendOn);
+  document.getElementById('drawView').classList.toggle('off', sendOn);
+  if (sendOn) loadApps();
+});
 
 const c = document.getElementById('c'), ctx = c.getContext('2d'), wrap = document.getElementById('wrap');
 function fitSize(rescale){

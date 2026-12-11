@@ -78,6 +78,8 @@ public final class Keeper extends Service {
         worker = new Handler(thread.getLooper());
         worker.post(poll);
         worker.postDelayed(this::firstStart, 2500);
+        // Send to TV listens from here too, so it works while another app is in front.
+        Remote.start(this);
     }
 
     @Override

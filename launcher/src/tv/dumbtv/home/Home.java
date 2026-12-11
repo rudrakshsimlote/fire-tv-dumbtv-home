@@ -212,6 +212,7 @@ public final class Home extends Activity {
         f.addDataScheme("package");
         registerReceiver(packages, f);
         Keeper.start(this);
+        Remote.start(this);
         FocusSound.init(this);
         if (tv != null) tv.registerCallback(inputWatch, ui);
         firstApps(catalog);
@@ -261,6 +262,8 @@ public final class Home extends Activity {
         wake(700);
         armIdle();
         ui.postDelayed(checkDraw, 1500);
+        Remote.home = notes;
+        ui.postDelayed(publishApps, 3000);
         checkHealth();
         if (pendingReturn) playReturn();
     }
@@ -389,6 +392,16 @@ public final class Home extends Activity {
                 ui.postDelayed(this.checkDraw, DRAW_POLL_MS);
             });
         });
+    };
+
+    /** A note sent from the phone page, shown on the notice pill while Home is in front. */
+    private final Remote.Notes notes = text -> {
+        if (notice != null) notice.show(Icon.Kind.ASK, text, cfg.accent(), 12_000, () -> {}, () -> {});
+    };
+
+    /** Keeps the phone page's app list in step with this home screen (only sent when it changed). */
+    private final Runnable publishApps = () -> {
+        if (resumed && apps != null) Remote.publishApps(this, Catalog.visible(cfg, Catalog.APPS, apps.all));
     };
 
     private static long fetchDrawUpdated(Context ctx) {
@@ -531,6 +544,8 @@ public final class Home extends Activity {
         ui.removeCallbacks(idle);
         ui.removeCallbacks(enterSaver);
         ui.removeCallbacks(checkDraw);
+        ui.removeCallbacks(publishApps);
+        Remote.home = null;
         stopColorAnimation();
         ambient.stop();
         nature.stop();

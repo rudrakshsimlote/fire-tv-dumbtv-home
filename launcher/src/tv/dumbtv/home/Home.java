@@ -256,6 +256,8 @@ public final class Home extends Activity {
         f.addAction(Intent.ACTION_TIMEZONE_CHANGED);
         registerReceiver(time, f);
         tick();
+        // Back from the screensaver (or anything that interrupted a settle): fade the dusk away.
+        wake(700);
         armIdle();
         ui.postDelayed(checkDraw, 1500);
         checkHealth();
@@ -416,11 +418,85 @@ public final class Home extends Activity {
      * Fire OS's own, longer screensaver timeout applies instead.
      */
     private final Runnable idle = () -> {
-        if (resumed && hasWindowFocus() && moving == null) {
+        if (resumed && hasWindowFocus() && moving == null) settle();
+    };
+
+    /** How long the home screen takes to settle before the screensaver fades in on top. */
+    private static final long SETTLE_MS = 3600;
+    /** Dark layer over the whole home screen during the settle, and a copy of the clock above it. */
+    private View dusk;
+    private TextView ghostClock;
+    private boolean settling;
+    /** The key whose press woke a settle; its matching release is swallowed too. */
+    private int swallowUp = -1;
+
+    private final Runnable enterSaver = () -> {
+        if (settling && resumed && hasWindowFocus()) {
             startActivity(new Intent(this, ScreensaverActivity.class));
             overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out);
         }
     };
+
+    /**
+     * The gentle hand-off to the screensaver: the home screen darkens while the clock grows and
+     * glides to the middle, so the screensaver arrives instead of cutting in. The real clock stays
+     * where it is under the dark layer; what moves is a copy drawn above it, which keeps the home
+     * screen's own layout untouched and makes waking back up a simple fade.
+     */
+    private void settle() {
+        if (settling || clock == null) return;
+        settling = true;
+        android.util.Log.i("dumbtv", "settle: start");
+        if (dusk == null) {
+            dusk = new View(this);
+            dusk.setBackgroundColor(0xF2000000);
+            root.addView(dusk, new FrameLayout.LayoutParams(MATCH, MATCH));
+            ghostClock = new TextView(this);
+            root.addView(ghostClock, new FrameLayout.LayoutParams(WRAP, WRAP));
+        }
+        ghostClock.setTypeface(clock.getTypeface());
+        ghostClock.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, clock.getTextSize());
+        ghostClock.setTextColor(clock.getCurrentTextColor());
+        ghostClock.setShadowLayer(dp(18), 0, dp(2), 0x99000000);
+        ghostClock.setText(clock.getText());
+        ghostClock.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
+        int[] at = new int[2], base = new int[2];
+        clock.getLocationInWindow(at);
+        root.getLocationInWindow(base);
+        float w = ghostClock.getMeasuredWidth(), h = ghostClock.getMeasuredHeight();
+        ghostClock.setPivotX(w / 2f);
+        ghostClock.setPivotY(h / 2f);
+        ghostClock.setX(at[0] - base[0]);
+        ghostClock.setY(at[1] - base[1]);
+        ghostClock.setScaleX(1f);
+        ghostClock.setScaleY(1f);
+        dusk.setAlpha(0f);
+        ghostClock.setAlpha(0f);
+        dusk.setVisibility(View.VISIBLE);
+        ghostClock.setVisibility(View.VISIBLE);
+        android.view.animation.Interpolator ease = new android.view.animation.AccelerateDecelerateInterpolator();
+        dusk.animate().alpha(1f).setDuration(SETTLE_MS - 600).setInterpolator(ease).start();
+        // The copy appears over the real clock almost at once, then drifts while the room darkens.
+        ghostClock.animate().alpha(1f).setDuration(400).start();
+        ghostClock.animate().x((root.getWidth() - w) / 2f).y(root.getHeight() * 0.44f - h / 2f)
+                .scaleX(1.55f).scaleY(1.55f).setStartDelay(250).setDuration(SETTLE_MS - 800)
+                .setInterpolator(ease).start();
+        ui.postDelayed(enterSaver, SETTLE_MS);
+    }
+
+    /** Undoes a settle: fades the dark layer and the drifting clock away. Quick when it is a
+     * button press mid-settle, slower when coming back from the screensaver. */
+    private void wake(long ms) {
+        ui.removeCallbacks(enterSaver);
+        settling = false;
+        if (dusk == null || dusk.getVisibility() != View.VISIBLE) return;
+        dusk.animate().cancel();
+        ghostClock.animate().cancel();
+        dusk.animate().alpha(0f).setStartDelay(0).setDuration(ms)
+                .withEndAction(() -> dusk.setVisibility(View.GONE)).start();
+        ghostClock.animate().alpha(0f).setStartDelay(0).setDuration(ms * 2 / 3)
+                .withEndAction(() -> ghostClock.setVisibility(View.GONE)).start();
+    }
 
     private void armIdle() {
         ui.removeCallbacks(idle);
@@ -451,6 +527,7 @@ public final class Home extends Activity {
         super.onPause();
         resumed = false;
         ui.removeCallbacks(idle);
+        ui.removeCallbacks(enterSaver);
         ui.removeCallbacks(checkDraw);
         stopColorAnimation();
         ambient.stop();
@@ -500,6 +577,20 @@ public final class Home extends Activity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
+        // A press while settling only wakes the screen: it must not also open the focused tile.
+        if (settling) {
+            if (e.getAction() == KeyEvent.ACTION_DOWN) {
+                android.util.Log.i("dumbtv", "settle: woken by key " + e.getKeyCode());
+                wake(250);
+                armIdle();
+                swallowUp = e.getKeyCode();
+            }
+            return true;
+        }
+        if (swallowUp == e.getKeyCode() && e.getAction() == KeyEvent.ACTION_UP) {
+            swallowUp = -1;
+            return true;
+        }
         if (moving == null) return super.dispatchKeyEvent(e);
         if (e.getAction() == KeyEvent.ACTION_DOWN) {
             switch (e.getKeyCode()) {
@@ -793,6 +884,13 @@ public final class Home extends Activity {
         nlp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
         nlp.bottomMargin = dp(160);
         root.addView(notice, nlp);
+
+        // Night mode: a warm, dark wash over the whole home screen (see night()).
+        nightLayer = new View(this);
+        nightLayer.setBackgroundColor(NIGHT_WASH);
+        nightLayer.setAlpha(0f);
+        nightLayer.setVisibility(View.GONE);
+        root.addView(nightLayer, new FrameLayout.LayoutParams(MATCH, MATCH));
         return root;
     }
 
@@ -1144,6 +1242,31 @@ public final class Home extends Activity {
         loadWeather();
         // hourly and time-of-day rotations change while the screen stays open; a no-op otherwise
         background();
+        night();
+    }
+
+    /** Dark amber at about a third: dims and warms in one layer, like a phone's night shift. */
+    private static final int NIGHT_WASH = 0x5C2A1200;
+    private View nightLayer;
+
+    /**
+     * Fades the night wash in or out when the hour crosses 11 pm / 6 am (checked every minute by
+     * tick()). It covers only this launcher's own screens: dimming other apps too would need a
+     * system overlay permission this app deliberately doesn't ask for.
+     */
+    private void night() {
+        if (nightLayer == null) return;
+        boolean on = cfg.nightNow();
+        boolean shown = nightLayer.getVisibility() == View.VISIBLE;
+        if (on == shown) return;
+        nightLayer.animate().cancel();
+        if (on) {
+            nightLayer.setVisibility(View.VISIBLE);
+            nightLayer.animate().alpha(1f).setDuration(2500).start();
+        } else {
+            nightLayer.animate().alpha(0f).setDuration(2500)
+                    .withEndAction(() -> nightLayer.setVisibility(View.GONE)).start();
+        }
     }
 
     private static String dayPart() {

@@ -108,6 +108,16 @@ final class Config {
         return h >= 23 || h < 6;
     }
 
+    /**
+     * Signs a request to the Cloudflare Worker as this TV: worker.key in home.conf, the long random
+     * key the Worker also holds as its TV_KEY secret. Kept in the settings file, never in the code,
+     * because the code is public.
+     */
+    static void signWorker(java.net.HttpURLConnection conn, Context c) {
+        String key = get(c).get("worker.key", "");
+        if (!key.isEmpty()) conn.setRequestProperty("X-TV-Key", key);
+    }
+
     /** Seconds of no remote input on the home screen before the screensaver opens; 0 = off. */
     int homeIdleSeconds() {
         String v = get(SAVER);

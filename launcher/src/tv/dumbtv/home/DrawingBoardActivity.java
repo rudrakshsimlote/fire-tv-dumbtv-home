@@ -82,7 +82,7 @@ public final class DrawingBoardActivity extends Activity {
     private void poll() {
         if (!running) return;
         io.execute(() -> {
-            Result r = fetch();
+            Result r = fetch(this);
             ui.post(() -> {
                 if (!running) return;
                 if (r != null && r.updated > 0 && r.updated != lastSeenUpdated) {
@@ -111,11 +111,12 @@ public final class DrawingBoardActivity extends Activity {
     }
 
     /** GETs the latest drawing; null on any failure (offline, bad response, nothing drawn yet). */
-    private static Result fetch() {
+    private static Result fetch(android.content.Context ctx) {
         HttpURLConnection conn = null;
         try {
             URL url = new URL(BASE + "/draw");
             conn = (HttpURLConnection) url.openConnection();
+            Config.signWorker(conn, ctx);
             conn.setConnectTimeout(5000);
             conn.setReadTimeout(5000);
             String body;

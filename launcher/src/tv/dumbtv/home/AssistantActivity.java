@@ -134,7 +134,7 @@ public final class AssistantActivity extends Activity {
         status.setText("Thinking\u2026");
         answer.setText("");
         io.execute(() -> {
-            String result = call(q);
+            String result = call(q, getApplicationContext());
             ui.post(() -> {
                 status.setText("");
                 answer.setText(result);
@@ -143,11 +143,12 @@ public final class AssistantActivity extends Activity {
     }
 
     /** Posts the question, returns the answer text or a plain failure message; never throws. */
-    private static String call(String question) {
+    private static String call(String question, android.content.Context ctx) {
         HttpURLConnection conn = null;
         try {
             URL url = new URL(BASE + "/ask");
             conn = (HttpURLConnection) url.openConnection();
+            Config.signWorker(conn, ctx);
             conn.setRequestMethod("POST");
             conn.setDoOutput(true);
             conn.setConnectTimeout(8000);
@@ -156,6 +157,9 @@ public final class AssistantActivity extends Activity {
             byte[] payload = new JSONObject().put("question", question).toString().getBytes(StandardCharsets.UTF_8);
             try (OutputStream out = conn.getOutputStream()) {
                 out.write(payload);
+            }
+            if (conn.getResponseCode() == 401) {
+                return "This TV isn't signed in to the assistant service (worker.key is missing from its settings).";
             }
             String body;
             try (InputStream in = conn.getInputStream()) {

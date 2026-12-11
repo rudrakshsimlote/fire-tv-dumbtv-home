@@ -1,8 +1,18 @@
 {
-  "main_module": "index.js",
-  "compatibility_date": "2026-10-01",
-  "bindings": [
-    { "type": "ai", "name": "AI" },
-    { "type": "kv_namespace", "name": "DRAWING", "namespace_id": "135c0d213ce24cd8a85a17574c043618" }
-  ]
+    "main_module":  "index.js",
+    "compatibility_date":  "2026-10-01",
+    "bindings":  [
+                     {
+                         "type":  "ai",
+                         "name":  "AI"
+                     },
+                     {
+                         "type":  "kv_namespace",
+                         "name":  "DRAWING",
+                         "namespace_id":  "135c0d213ce24cd8a85a17574c043618"
+                     }
+                 ],
+    "keep_bindings":  [
+                          "secret_text"
+                      ]
 }

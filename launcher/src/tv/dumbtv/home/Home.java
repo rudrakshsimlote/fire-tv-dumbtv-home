@@ -362,7 +362,7 @@ public final class Home extends Activity {
     private final Runnable checkDraw = () -> {
         if (!resumed) return;
         io.execute(() -> {
-            long updated = fetchDrawUpdated();
+            long updated = fetchDrawUpdated(this);
             ui.post(() -> {
                 if (!resumed) return;
                 if (updated > 0) {
@@ -391,10 +391,11 @@ public final class Home extends Activity {
         });
     };
 
-    private static long fetchDrawUpdated() {
+    private static long fetchDrawUpdated(Context ctx) {
         HttpURLConnection conn = null;
         try {
             conn = (HttpURLConnection) new URL(DRAW_URL).openConnection();
+            Config.signWorker(conn, ctx);
             conn.setConnectTimeout(5000);
             conn.setReadTimeout(5000);
             String body;

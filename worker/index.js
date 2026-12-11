@@ -6,7 +6,32 @@
  * /draw   GET   TV polls for the latest snapshot: { image, updated }
  * /ask    POST  TV sends a question { question: "..." }, gets back { answer }
  * /phone  GET   the phone's own drawing page (plain HTML/CSS/JS, no build step)
+ * /check  POST  the phone page checks a family PIN before unlocking
+ *
+ * Access: every endpoint except /phone needs either the family PIN (X-Pin header, from the phone
+ * page) or the TV's own key (X-TV-Key header, kept in the TV's home.conf as worker.key). Both live
+ * only as Cloudflare secrets (FAMILY_PIN, TV_KEY), never in this file, since this repo is public.
+ * A 4-digit PIN has only 10,000 values, so repeated wrong PINs from one address lock it out.
  */
+
+const MAX_FAILS = 8, LOCK_SECONDS = 15 * 60;
+
+/** true, false, or "locked". Fails closed when the secrets aren't set. */
+async function authorize(request, env) {
+  const tv = request.headers.get("x-tv-key");
+  if (tv && env.TV_KEY && tv === env.TV_KEY) return true;
+  const pin = request.headers.get("x-pin");
+  if (!pin || !env.FAMILY_PIN) return false;
+  const lockKey = "lock:" + (request.headers.get("cf-connecting-ip") || "unknown");
+  const fails = parseInt((await env.DRAWING.get(lockKey)) || "0", 10);
+  if (fails >= MAX_FAILS) return "locked";
+  if (pin === env.FAMILY_PIN) {
+    if (fails) await env.DRAWING.delete(lockKey);
+    return true;
+  }
+  await env.DRAWING.put(lockKey, String(fails + 1), { expirationTtl: LOCK_SECONDS });
+  return false;
+}
 
 const SYSTEM_PROMPT =
   "You are a plain-spoken assistant on a home TV. Keep answers short: 2-4 sentences, unless the " +
@@ -16,6 +41,16 @@ const SYSTEM_PROMPT =
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+
+    if (url.pathname === "/phone" && request.method === "GET") {
+      return new Response(PHONE_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
+    }
+
+    const ok = await authorize(request, env);
+    if (ok === "locked") return json({ error: "Too many wrong PINs. Try again in 15 minutes." }, 429);
+    if (!ok) return json({ error: "PIN required" }, 401);
+
+    if (url.pathname === "/check" && request.method === "POST") return json({ ok: true });
 
     if (url.pathname === "/draw" && request.method === "POST") {
       const body = await request.json();
@@ -46,10 +81,6 @@ export default {
       } catch (e) {
         return json({ error: "The assistant is unavailable right now." }, 502);
       }
-    }
-
-    if (url.pathname === "/phone" && request.method === "GET") {
-      return new Response(PHONE_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
     }
 
     return json({ error: "not found" }, 404);
@@ -100,7 +131,28 @@ const PHONE_PAGE = `<!doctype html>
   #colorWrap label{display:block;width:100%;height:100%;border-radius:50%;
       background:conic-gradient(red,yellow,lime,cyan,blue,magenta,red);border:2px solid #555}
   #colorInput{position:absolute;inset:0;width:100%;height:100%;opacity:0;padding:0;border:none}
+  /* PIN screen: covers everything until the family PIN checks out, then stays away (the PIN is
+     remembered on this phone). */
+  #lock{position:fixed;inset:0;z-index:10;background:#0d0f14;display:flex;flex-direction:column;
+        align-items:center;justify-content:center;gap:18px;font:16px system-ui;color:#e8eaf0;
+        -webkit-user-select:auto;user-select:auto}
+  #lock.hidden{display:none}
+  #lock h1{font:600 22px system-ui;margin:0}
+  #lock p{margin:0;color:#9ca3af;font-size:14px}
+  #pin{width:200px;font:600 34px system-ui;letter-spacing:.5em;text-align:center;padding:12px 0 12px .5em;
+       border-radius:14px;border:2px solid #2a3140;background:#161a22;color:#fff;outline:none;
+       -webkit-user-select:auto;user-select:auto}
+  #pin:focus{border-color:#2563eb}
+  #unlock{background:#2563eb;font-weight:600;min-width:200px}
+  #lockMsg{min-height:20px;color:#f87171;font-size:14px}
 </style></head><body>
+<div id="lock">
+  <h1>Draw for the TV</h1>
+  <p>Enter the family PIN</p>
+  <input id="pin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off">
+  <button id="unlock">Unlock</button>
+  <div id="lockMsg"></div>
+</div>
 <div id="wrap"><canvas id="c"></canvas></div>
 <div id="tools">
   <button id="erase" aria-label="Eraser">
@@ -121,6 +173,28 @@ const PHONE_PAGE = `<!doctype html>
 </div>
 <div id="actions"><button id="clear">Clear</button><button id="send">Send to TV</button><span id="status"></span></div>
 <script>
+// ---- family PIN -----------------------------------------------------------------------------
+// Kept in this phone's browser storage once it checks out. Storage can be blocked (private
+// browsing), so every read and write is guarded; worst case the PIN is asked for again.
+function savedPin(){ try { return localStorage.getItem('pin') || ''; } catch (e) { return ''; } }
+function savePin(p){ try { p ? localStorage.setItem('pin', p) : localStorage.removeItem('pin'); } catch (e) {} }
+let pin = savedPin();
+const lock = document.getElementById('lock'), pinBox = document.getElementById('pin'),
+      lockMsg = document.getElementById('lockMsg');
+function showLock(msg){ lock.classList.remove('hidden'); lockMsg.textContent = msg || ''; pinBox.value = ''; pinBox.focus(); }
+async function tryPin(p){
+  lockMsg.textContent = 'Checking...';
+  try {
+    const r = await fetch('/check', { method: 'POST', headers: { 'x-pin': p } });
+    if (r.ok) { pin = p; savePin(p); lock.classList.add('hidden'); lockMsg.textContent = ''; return; }
+    if (r.status === 429) { showLock('Too many wrong tries. Wait 15 minutes.'); return; }
+    showLock('That PIN didn\'t work');
+  } catch (e) { showLock('No connection'); }
+}
+document.getElementById('unlock').onclick = () => { if (pinBox.value.length === 4) tryPin(pinBox.value); };
+pinBox.addEventListener('input', () => { if (pinBox.value.length === 4) tryPin(pinBox.value); });
+if (pin) lock.classList.add('hidden'); else showLock();
+
 const c = document.getElementById('c'), ctx = c.getContext('2d'), wrap = document.getElementById('wrap');
 function fitSize(rescale){
   const prevCanvas = (rescale && c.width) ? c : null;
@@ -195,8 +269,10 @@ document.getElementById('send').onclick = async () => {
   const status = document.getElementById('status'); status.textContent = 'Sending...';
   try {
     const image = c.toDataURL('image/png');
-    const r = await fetch('/draw', { method: 'POST', headers: {'content-type':'application/json'},
+    const r = await fetch('/draw', { method: 'POST', headers: {'content-type':'application/json', 'x-pin': pin},
       body: JSON.stringify({ image }) });
+    if (r.status === 401) { savePin(''); pin = ''; status.textContent = ''; showLock('Enter the PIN again'); return; }
+    if (r.status === 429) { status.textContent = 'Locked for 15 minutes'; return; }
     status.textContent = r.ok ? 'Sent' : 'Failed';
   } catch (e) { status.textContent = 'No connection'; }
   setTimeout(() => status.textContent = '', 1500);

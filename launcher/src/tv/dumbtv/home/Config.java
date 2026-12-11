@@ -88,7 +88,21 @@ final class Config {
             new String[] {"off", "30", "60", "120", "300"},
             new String[] {"Off", "After 30 seconds", "After 1 minute", "After 2 minutes", "After 5 minutes"});
 
-    static final Choice[] CHOICES = {ACCENT, TILES, LAYOUT, LABELS, CLOCK, INPUTS, SWITCH, BACKGROUND, DIM, ROTATE, SAVER};
+    static final Choice NIGHT = new Choice("night", "Night mode", "auto",
+            new String[] {"auto", "off"},
+            new String[] {"After 11 pm", "Off"});
+
+    static final Choice[] CHOICES = {ACCENT, TILES, LAYOUT, LABELS, CLOCK, INPUTS, SWITCH, BACKGROUND, DIM, ROTATE, SAVER, NIGHT};
+
+    /** Night mode is on: 11 pm to 6 am unless turned off. night.force=on/off overrides the clock,
+     * which is how it gets tested in the daytime. */
+    boolean nightNow() {
+        String force = get("night.force", "");
+        if ("on".equals(force)) return true;
+        if ("off".equals(force) || "off".equals(get(NIGHT))) return false;
+        int h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY);
+        return h >= 23 || h < 6;
+    }
 
     /** Seconds of no remote input on the home screen before the screensaver opens; 0 = off. */
     int homeIdleSeconds() {
@@ -225,6 +239,12 @@ final class Config {
         return ACCENTS[Arrays.asList(ACCENT.values).indexOf(get(ACCENT))];
     }
 
+    /** The color a named accent stands for, without changing the setting (Customize's swatches). */
+    static int accentFor(String value) {
+        int i = Arrays.asList(ACCENT.values).indexOf(value);
+        return ACCENTS[i < 0 ? 1 : i];
+    }
+
     int background() {
         return BACKGROUNDS[Arrays.asList(BACKGROUND.values).indexOf(get(BACKGROUND))];
     }
@@ -275,9 +295,36 @@ final class Config {
         return get("screensaver.caption", "");
     }
 
-    /** Screensaver photo: screensaver.jpg next to home.conf. */
+    /** Folder of extra screensaver photos, next to home.conf, that Customize's photo picker lists. */
+    static final String SAVER_PHOTOS = "screensaver";
+
+    /**
+     * The screensaver photo: the one picked in Customize (screensaver.photo, a file name in the
+     * screensaver/ folder), else screensaver.jpg next to home.conf as before.
+     */
     File screensaverPhoto() {
+        String pick = get("screensaver.photo", "");
+        if (!pick.isEmpty()) {
+            File f = new File(new File(dir, SAVER_PHOTOS), pick);
+            if (f.isFile()) return f;
+        }
         return new File(dir, "screensaver.jpg");
+    }
+
+    /** Every photo the picker can offer: screensaver.jpg first (if present), then the folder. */
+    List<File> screensaverPhotos() {
+        List<File> out = new ArrayList<>();
+        File base = new File(dir, "screensaver.jpg");
+        if (base.isFile()) out.add(base);
+        File[] files = new File(dir, SAVER_PHOTOS).listFiles();
+        if (files != null) {
+            Arrays.sort(files);
+            for (File f : files) {
+                String n = f.getName().toLowerCase(Locale.ROOT);
+                if (f.isFile() && (n.endsWith(".jpg") || n.endsWith(".jpeg") || n.endsWith(".png"))) out.add(f);
+            }
+        }
+        return out;
     }
 
     private static final String[][] PERIOD_WORDS = {

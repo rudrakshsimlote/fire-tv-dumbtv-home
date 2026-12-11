@@ -9,7 +9,7 @@ import android.graphics.drawable.Drawable;
 
 /** Header button icons drawn in code (no icon font, no bitmaps): sliders and a gear. */
 final class Icon extends Drawable {
-    enum Kind { SLIDERS, GEAR, ASK, PENCIL, BATTERY, STORAGE }
+    enum Kind { SLIDERS, GEAR, ASK, PENCIL, BATTERY, STORAGE, PALETTE, IMAGE, GRID, SPARKLE, INFO }
 
     private final Kind kind;
     private final int size;
@@ -87,6 +87,47 @@ final class Icon extends Drawable {
             android.graphics.RectF level = new android.graphics.RectF(x + s * 0.14f, y + s * 0.32f,
                     x + s * 0.3f, y + s * 0.68f);
             c.drawRect(level, fill);
+        } else if (kind == Kind.PALETTE) {
+            c.drawCircle(x + s * 0.5f, y + s * 0.5f, s * 0.4f, line);
+            c.drawCircle(x + s * 0.36f, y + s * 0.38f, s * 0.07f, fill);
+            c.drawCircle(x + s * 0.6f, y + s * 0.32f, s * 0.07f, fill);
+            c.drawCircle(x + s * 0.68f, y + s * 0.55f, s * 0.07f, fill);
+        } else if (kind == Kind.IMAGE) {
+            android.graphics.RectF frame = new android.graphics.RectF(x + s * 0.1f, y + s * 0.18f,
+                    x + s * 0.9f, y + s * 0.82f);
+            c.drawRoundRect(frame, s * 0.1f, s * 0.1f, line);
+            android.graphics.Path hill = new android.graphics.Path();
+            hill.moveTo(x + s * 0.18f, y + s * 0.72f);
+            hill.lineTo(x + s * 0.42f, y + s * 0.46f);
+            hill.lineTo(x + s * 0.58f, y + s * 0.62f);
+            hill.lineTo(x + s * 0.68f, y + s * 0.52f);
+            hill.lineTo(x + s * 0.82f, y + s * 0.72f);
+            c.drawPath(hill, line);
+            c.drawCircle(x + s * 0.68f, y + s * 0.34f, s * 0.06f, fill);
+        } else if (kind == Kind.GRID) {
+            float g = s * 0.3f;
+            for (int i = 0; i < 4; i++) {
+                float gx = x + s * (i % 2 == 0 ? 0.14f : 0.56f), gy = y + s * (i < 2 ? 0.14f : 0.56f);
+                c.drawRoundRect(new android.graphics.RectF(gx, gy, gx + g, gy + g), s * 0.06f, s * 0.06f, line);
+            }
+        } else if (kind == Kind.SPARKLE) {
+            android.graphics.Path st = new android.graphics.Path();
+            float cx = x + s * 0.44f, cy = y + s * 0.56f, r = s * 0.36f, k = r * 0.22f;
+            st.moveTo(cx, cy - r);
+            st.lineTo(cx + k, cy - k);
+            st.lineTo(cx + r, cy);
+            st.lineTo(cx + k, cy + k);
+            st.lineTo(cx, cy + r);
+            st.lineTo(cx - k, cy + k);
+            st.lineTo(cx - r, cy);
+            st.lineTo(cx - k, cy - k);
+            st.close();
+            c.drawPath(st, fill);
+            c.drawCircle(x + s * 0.8f, y + s * 0.2f, s * 0.07f, fill);
+        } else if (kind == Kind.INFO) {
+            c.drawCircle(x + s * 0.5f, y + s * 0.5f, s * 0.4f, line);
+            c.drawCircle(x + s * 0.5f, y + s * 0.32f, s * 0.05f, fill);
+            c.drawLine(x + s * 0.5f, y + s * 0.46f, x + s * 0.5f, y + s * 0.7f, line);
         } else if (kind == Kind.STORAGE) {
             for (int i = 0; i < 3; i++) {
                 float cy = y + s * (0.3f + i * 0.22f);

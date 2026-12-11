@@ -11,6 +11,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
+import java.io.File;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
@@ -73,6 +74,15 @@ final class Remote {
         Config cfg = Config.get(c);
         if (cfg.get("worker.key", "").isEmpty()) return;
         JSONObject res = new JSONObject(request(c, "GET", "/send", null));
+        long rev = res.optLong("photos", 0);
+        if (rev != photosRev) {
+            try {
+                syncPhotos(c);
+                photosRev = rev;
+            } catch (Exception e) {
+                android.util.Log.w("dumbtv", "photos: sync failed, retrying next round", e);
+            }
+        }
         if (res.isNull("cmd")) return;
         JSONObject cmd = res.getJSONObject("cmd");
         long id = cmd.getLong("id"), now = res.getLong("now");
@@ -180,6 +190,67 @@ final class Remote {
                 // retried the next time the home screen opens
             }
         });
+    }
+
+    /** The album revision last synced; -1 so the first poll after start always syncs. */
+    private static long photosRev = -1;
+
+    /**
+     * Mirrors the family album (added from the phone page) into the settings folder's frame/
+     * directory, which the screensaver rotates through. Only new photos are downloaded, removed
+     * ones are deleted, and each file's date is set to when it was added so the screensaver can
+     * show new ones first. Runs on this class's own thread, so a slow download never touches the UI.
+     */
+    private static void syncPhotos(Context c) throws Exception {
+        File dir = frameDir(c);
+        if (!dir.isDirectory() && !dir.mkdirs()) throw new java.io.IOException("no frame dir");
+        JSONArray list = new JSONObject(request(c, "GET", "/photos", null)).getJSONArray("photos");
+        java.util.Set<String> keep = new java.util.HashSet<>();
+        int added = 0;
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject p = list.getJSONObject(i);
+            String id = p.getString("id");
+            if (!id.matches("[a-z0-9]{6,20}")) continue;
+            String name = id + ".jpg";
+            keep.add(name);
+            File f = new File(dir, name);
+            if (f.isFile()) continue;
+            File tmp = new File(dir, name + ".part");
+            try (OutputStream out = new java.io.FileOutputStream(tmp)) {
+                download(c, "/photos/" + id, out);
+            }
+            if (!tmp.renameTo(f)) throw new java.io.IOException("rename " + name);
+            f.setLastModified(p.optLong("added", System.currentTimeMillis()));
+            added++;
+        }
+        int removed = 0;
+        File[] have = dir.listFiles();
+        if (have != null) {
+            for (File f : have) {
+                if (!keep.contains(f.getName()) && f.delete()) removed++;
+            }
+        }
+        android.util.Log.i("dumbtv", "photos: synced " + keep.size() + " (+" + added + " -" + removed + ")");
+    }
+
+    static File frameDir(Context c) {
+        return new File(Config.get(c).dir, "frame");
+    }
+
+    private static void download(Context c, String path, OutputStream out) throws Exception {
+        HttpURLConnection conn = (HttpURLConnection) new URL(BASE + path).openConnection();
+        try {
+            Config.signWorker(conn, c);
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(20000);
+            if (conn.getResponseCode() != 200) throw new java.io.IOException("HTTP " + conn.getResponseCode());
+            byte[] buf = new byte[16384];
+            try (InputStream in = conn.getInputStream()) {
+                for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+            }
+        } finally {
+            conn.disconnect();
+        }
     }
 
     private static String request(Context c, String method, String path, String body) throws Exception {

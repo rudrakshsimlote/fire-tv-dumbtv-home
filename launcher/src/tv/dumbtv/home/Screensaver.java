@@ -33,7 +33,8 @@ import java.util.Date;
 import java.util.List;
 
 /**
- * The screensaver: a photo from the settings folder (screensaver.jpg) with a slow Ken Burns
+ * The screensaver: the family album (photos sent from the phone page, plus the one from the
+ * settings folder), a new one crossfading in every 45 seconds, each with a slow Ken Burns
  * drift, a bottom scrim, a caption (screensaver.caption in home.conf) with the time under it,
  * and warm embers rising from the bottom. Everything moves slowly — the photo, and the caption
  * by a few dp — so nothing sits still on the panel for the whole time it is showing.
@@ -42,7 +43,25 @@ final class Screensaver extends FrameLayout {
     private static final int MATCH = LayoutParams.MATCH_PARENT, WRAP = LayoutParams.WRAP_CONTENT;
 
     private final Config cfg;
-    private final ImageView photo;
+    /** Two photo layers, so one can crossfade over the other; {@link #front} is the one showing. */
+    private final ImageView[] slots = new ImageView[2];
+    private int front;
+    /** The family album rotation: the settings-folder photo plus everything in frame/. */
+    private final List<File> playlist = new ArrayList<>();
+    private int next;
+    private File current;
+    /** Each layer's own drift animations, so the outgoing photo keeps moving during a crossfade. */
+    private final List<List<ValueAnimator>> slotAnims = java.util.Arrays.asList(new ArrayList<>(), new ArrayList<>());
+    /** Photos already shown once as "new"; after that they join the shuffle like the rest. */
+    private static final java.util.Set<String> seenNew = new java.util.HashSet<>();
+    private static final long ROTATE_MS = 45_000, FADE_MS = 2000, NEW_FOR_MS = 3L * 24 * 60 * 60 * 1000;
+    private final Runnable rotate = new Runnable() {
+        @Override
+        public void run() {
+            showNext();
+            handler.postDelayed(this, ROTATE_MS);
+        }
+    };
     private final LinearLayout caption;
     private final TextView title, clock;
     private final Embers embers;
@@ -82,10 +101,12 @@ final class Screensaver extends FrameLayout {
         cfg = Config.get(c);
         setBackgroundColor(0xFF000000);
 
-        photo = new ImageView(c);
-        photo.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        photo.setAlpha(0f);
-        addView(photo, new LayoutParams(MATCH, MATCH));
+        for (int i = 0; i < 2; i++) {
+            slots[i] = new ImageView(c);
+            slots[i].setScaleType(ImageView.ScaleType.CENTER_CROP);
+            slots[i].setAlpha(0f);
+            addView(slots[i], new LayoutParams(MATCH, MATCH));
+        }
 
         scrim = new View(c);
         scrim.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
@@ -161,8 +182,10 @@ final class Screensaver extends FrameLayout {
     @Override
     protected void onSizeChanged(int w, int h, int oldW, int oldH) {
         // Zoom toward the faces, which sit in the upper third of the photo.
-        photo.setPivotX(w / 2f);
-        photo.setPivotY(h * 0.3f);
+        for (ImageView v : slots) {
+            v.setPivotX(w / 2f);
+            v.setPivotY(h * 0.3f);
+        }
     }
 
     void start() {
@@ -174,7 +197,13 @@ final class Screensaver extends FrameLayout {
         setCaption(cfg.screensaverCaption());
         updateClock();
         handler.postDelayed(tick, 20_000);
-        loadPhoto();
+        playlist.clear();
+        next = 0;
+        current = null;
+        front = 0; // so the first photo comes in on the top layer and fades up from black
+        showNext();
+        // Always ticking, even with one photo: one sent from a phone mid-screensaver joins in.
+        handler.postDelayed(rotate, ROTATE_MS);
         if (!"off".equals(cfg.get("screensaver.music", "on"))) {
             int pct = 60;
             try {
@@ -219,9 +248,6 @@ final class Screensaver extends FrameLayout {
         });
         motion.start();
         int d = Ui.dp(getContext(), 1);
-        anims.add(loop(ObjectAnimator.ofFloat(photo, "scaleX", 1f, 1.08f), 40_000));
-        anims.add(loop(ObjectAnimator.ofFloat(photo, "scaleY", 1f, 1.08f), 40_000));
-        anims.add(loop(ObjectAnimator.ofFloat(photo, "translationX", -18f * d, 18f * d), 55_000));
         anims.add(loop(ObjectAnimator.ofFloat(caption, "translationX", 0f, 14f * d), 70_000));
         anims.add(loop(ObjectAnimator.ofFloat(caption, "translationY", 0f, -10f * d), 90_000));
     }
@@ -229,6 +255,7 @@ final class Screensaver extends FrameLayout {
     void stop() {
         running = false;
         handler.removeCallbacks(tick);
+        handler.removeCallbacks(rotate);
         music.stop();
         holidayTitle.stop();
         snow.stop();
@@ -244,9 +271,15 @@ final class Screensaver extends FrameLayout {
         line.setRotation(0f);
         for (ValueAnimator a : anims) a.cancel();
         anims.clear();
-        photo.animate().cancel();
-        photo.setImageDrawable(null);
-        photo.setAlpha(0f);
+        for (List<ValueAnimator> list : slotAnims) {
+            for (ValueAnimator a : list) a.cancel();
+            list.clear();
+        }
+        for (ImageView v : slots) {
+            v.animate().cancel();
+            v.setImageDrawable(null);
+            v.setAlpha(0f);
+        }
     }
 
     private void setCaption(String text) {
@@ -293,9 +326,47 @@ final class Screensaver extends FrameLayout {
         holidayTitle.setTime(text.toString());
     }
 
-    private void loadPhoto() {
-        File f = cfg.screensaverPhoto();
-        if (!f.isFile()) return;
+    /**
+     * The order photos come up in: family photos added in the last few days that haven't been
+     * shown yet, newest first, so a photo someone just sent appears soon; then everything else,
+     * the settings-folder photo included, shuffled.
+     */
+    private void buildPlaylist() {
+        playlist.clear();
+        List<File> fresh = new ArrayList<>(), rest = new ArrayList<>();
+        File base = cfg.screensaverPhoto();
+        if (base.isFile()) rest.add(base);
+        File[] album = Remote.frameDir(getContext()).listFiles((dir, name) -> name.endsWith(".jpg"));
+        long cutoff = System.currentTimeMillis() - NEW_FOR_MS;
+        if (album != null) {
+            for (File f : album) {
+                if (f.lastModified() > cutoff && !seenNew.contains(f.getName())) fresh.add(f);
+                else rest.add(f);
+            }
+        }
+        java.util.Collections.sort(fresh, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+        java.util.Collections.shuffle(rest);
+        // Don't open a new round with the photo that just finished the last one.
+        if (rest.size() > 1 && current != null && rest.get(0).equals(current)) {
+            java.util.Collections.swap(rest, 0, rest.size() - 1);
+        }
+        playlist.addAll(fresh);
+        playlist.addAll(rest);
+        next = 0;
+    }
+
+    /** Crossfades to the next photo in the playlist, which gets its own slow drift. */
+    private void showNext() {
+        if (next >= playlist.size()) buildPlaylist();
+        if (playlist.isEmpty()) return;
+        File f = playlist.get(next++);
+        // Only one photo, already up: leave it drifting rather than fading it into itself.
+        if (f.equals(current) && playlist.size() == 1) return;
+        if (f.getParentFile() != null && f.getParentFile().equals(Remote.frameDir(getContext()))) {
+            seenNew.add(f.getName());
+        }
+        current = f;
+        boolean single = playlist.size() == 1;
         int w = getResources().getDisplayMetrics().widthPixels;
         int h = getResources().getDisplayMetrics().heightPixels;
         new Thread(() -> {
@@ -303,10 +374,58 @@ final class Screensaver extends FrameLayout {
             if (b == null) return;
             handler.post(() -> {
                 if (!running) return;
-                photo.setImageBitmap(b);
-                photo.animate().alpha(1f).setDuration(1500).start();
+                int inIdx = 1 - front;
+                ImageView out = slots[front], in = slots[inIdx];
+                front = inIdx;
+                for (ValueAnimator a : slotAnims.get(inIdx)) a.cancel();
+                slotAnims.get(inIdx).clear();
+                in.animate().cancel();
+                out.animate().cancel();
+                in.setImageBitmap(b);
+                drift(in, inIdx, single);
+                // A crossfade without reordering layers: slots[1] sits above slots[0]. Coming in
+                // on top, it fades in; coming in underneath, it is shown at once and the photo
+                // above fades away to reveal it. The outgoing photo keeps drifting meanwhile.
+                Runnable clearOut = () -> {
+                    out.setAlpha(0f);
+                    out.setImageDrawable(null);
+                    for (ValueAnimator a : slotAnims.get(1 - inIdx)) a.cancel();
+                    slotAnims.get(1 - inIdx).clear();
+                };
+                long fade = out.getDrawable() == null ? 1500 : FADE_MS;
+                if (inIdx == 1) {
+                    in.setAlpha(0f);
+                    in.animate().alpha(1f).setDuration(fade).withEndAction(clearOut).start();
+                } else {
+                    in.setAlpha(1f);
+                    out.animate().alpha(0f).setDuration(fade).withEndAction(clearOut).start();
+                }
             });
         }, "screensaver-photo").start();
+    }
+
+    /** A slow zoom and pan: one pass per photo, or back and forth forever when there's only one. */
+    private void drift(ImageView v, int slot, boolean forever) {
+        List<ValueAnimator> photoAnims = slotAnims.get(slot);
+        float d = Ui.dp(getContext(), 1);
+        float dir = Math.random() < 0.5 ? -1f : 1f;
+        v.setScaleX(1f);
+        v.setScaleY(1f);
+        v.setTranslationX(-18f * d * dir);
+        if (forever) {
+            photoAnims.add(loop(ObjectAnimator.ofFloat(v, "scaleX", 1f, 1.08f), 40_000));
+            photoAnims.add(loop(ObjectAnimator.ofFloat(v, "scaleY", 1f, 1.08f), 40_000));
+            photoAnims.add(loop(ObjectAnimator.ofFloat(v, "translationX", -18f * d, 18f * d), 55_000));
+            return;
+        }
+        ObjectAnimator a = ObjectAnimator.ofPropertyValuesHolder(v,
+                android.animation.PropertyValuesHolder.ofFloat("scaleX", 1f, 1.07f),
+                android.animation.PropertyValuesHolder.ofFloat("scaleY", 1f, 1.07f),
+                android.animation.PropertyValuesHolder.ofFloat("translationX", -18f * d * dir, 18f * d * dir));
+        a.setDuration(ROTATE_MS + FADE_MS * 2);
+        a.setInterpolator(new android.view.animation.LinearInterpolator());
+        a.start();
+        photoAnims.add(a);
     }
 
     private static Bitmap decode(File f, int w, int h) {

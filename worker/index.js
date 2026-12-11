@@ -10,7 +10,11 @@
  * /apps   POST  TV publishes its home-screen apps { apps: [{ pkg, label }] }
  * /apps   GET   phone page reads that list for its Send tab
  * /send   POST  phone sends { type: "app", pkg } or { type: "note", text, urgent }
- * /send   GET   TV polls for the latest command: { cmd, now }
+ * /send   GET   TV polls for the latest command: { cmd, now, photos } (photos: the album's revision)
+ * /photos         GET     the family album: { photos: [{ id, added }], rev }
+ * /photos         POST    phone adds one { image, thumb } (JPEG data URLs, already resized)
+ * /photos/:id     GET     the full photo (TV); /photos/:id/thumb the small one (phone)
+ * /photos/:id     DELETE  removes it from the album (and from the TV at its next sync)
  *
  * Access: every endpoint except /phone needs either the family PIN (X-Pin header, from the phone
  * page) or the TV's own key (X-TV-Key header, kept in the TV's home.conf as worker.key). Both live
@@ -92,9 +96,13 @@ export default {
     }
 
     if (url.pathname === "/send" && request.method === "GET") {
-      // "now" lets the TV judge a command's age by the Worker's clock, not its own.
-      return json({ cmd: JSON.parse((await env.DRAWING.get("cmd")) || "null"), now: Date.now() });
+      // "now" lets the TV judge a command's age by the Worker's clock, not its own. "photos" tells
+      // it when the album changed, so it only re-syncs photos when there is something new.
+      const [cmd, rev] = await Promise.all([env.DRAWING.get("cmd"), env.DRAWING.get("photos:rev")]);
+      return json({ cmd: JSON.parse(cmd || "null"), now: Date.now(), photos: Number(rev || 0) });
     }
+
+    if (url.pathname.startsWith("/photos")) return photos(request, env, url);
 
     if (url.pathname === "/draw" && request.method === "POST") {
       const body = await request.json();
@@ -130,6 +138,77 @@ export default {
     return json({ error: "not found" }, 404);
   },
 };
+
+// ---- family album ---------------------------------------------------------------------------
+// Photos are resized on the phone before upload (TV-sized, plus a small thumbnail for the phone's
+// grid), so each is a few hundred KB. They live in the same KV namespace as the drawings: the
+// list under "photos", each image under "photo:<id>" and "thumb:<id>", and "photos:rev" bumped on
+// every change so the TV can tell when to sync.
+const MAX_PHOTOS = 300, MAX_PHOTO_BYTES = 3_000_000, MAX_THUMB_BYTES = 250_000;
+
+async function photos(request, env, url) {
+  const parts = url.pathname.split("/").filter(Boolean); // ["photos", id?, "thumb"?]
+  const list = JSON.parse((await env.DRAWING.get("photos")) || "[]");
+  const save = async next => {
+    await env.DRAWING.put("photos", JSON.stringify(next));
+    await env.DRAWING.put("photos:rev", String(Date.now()));
+  };
+
+  if (parts.length === 1 && request.method === "GET") {
+    return json({ photos: list, rev: Number((await env.DRAWING.get("photos:rev")) || 0) });
+  }
+
+  if (parts.length === 1 && request.method === "POST") {
+    if (list.length >= MAX_PHOTOS) return json({ error: "The album is full (" + MAX_PHOTOS + " photos)." }, 400);
+    const body = await request.json();
+    const image = jpeg(body.image), thumb = jpeg(body.thumb);
+    if (!image || !thumb) return json({ error: "expected two JPEG images" }, 400);
+    if (image.byteLength > MAX_PHOTO_BYTES || thumb.byteLength > MAX_THUMB_BYTES) {
+      return json({ error: "photo too large" }, 400);
+    }
+    const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    await env.DRAWING.put("photo:" + id, image);
+    await env.DRAWING.put("thumb:" + id, thumb);
+    const entry = { id, added: Date.now() };
+    await save([entry, ...list]);
+    return json({ ok: true, photo: entry });
+  }
+
+  const id = parts[1] || "";
+  if (!/^[a-z0-9]{6,20}$/.test(id) || !list.some(p => p.id === id)) return json({ error: "no such photo" }, 404);
+
+  if (request.method === "GET") {
+    const bytes = await env.DRAWING.get((parts[2] === "thumb" ? "thumb:" : "photo:") + id, "arrayBuffer");
+    if (!bytes) return json({ error: "no such photo" }, 404);
+    return new Response(bytes, {
+      headers: { "content-type": "image/jpeg", "cache-control": "private, max-age=604800, immutable" },
+    });
+  }
+
+  if (request.method === "DELETE" && parts.length === 2) {
+    await save(list.filter(p => p.id !== id));
+    await env.DRAWING.delete("photo:" + id);
+    await env.DRAWING.delete("thumb:" + id);
+    return json({ ok: true });
+  }
+
+  return json({ error: "not found" }, 404);
+}
+
+/** A "data:image/jpeg;base64,..." URL as bytes, or null if it is anything else. */
+function jpeg(dataUrl) {
+  const prefix = "data:image/jpeg;base64,";
+  if (typeof dataUrl !== "string" || !dataUrl.startsWith(prefix)) return null;
+  try {
+    const bin = atob(dataUrl.slice(prefix.length));
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    // Every JPEG starts FF D8 FF.
+    return out[0] === 0xff && out[1] === 0xd8 && out[2] === 0xff ? out.buffer : null;
+  } catch (e) {
+    return null;
+  }
+}
 
 function json(obj, status = 200) {
   return new Response(JSON.stringify(obj), {
@@ -220,6 +299,22 @@ const PHONE_PAGE = `<!doctype html>
   #mode button.on[data-urgent]{background:#dc2626}
   #modeHint{color:#9ca3af;font-size:13px;margin:0 0 14px;min-height:18px}
   #sendStatus{min-height:20px;margin-top:14px;color:#9ca3af;text-align:center;font-size:14px}
+  /* Photos tab: the family album the TV screensaver rotates through */
+  #photosView{flex:1 1 auto;min-height:0;overflow-y:auto;padding:14px 16px 24px;display:none;
+              font:15px system-ui;color:#e8eaf0;box-sizing:border-box}
+  #photosView.on{display:block}
+  #addPhotos{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;box-sizing:border-box;
+             background:#2563eb;font-weight:600;border-radius:12px;padding:15px;color:#fff;font-size:15px}
+  #addPhotos svg{width:20px;height:20px}
+  #photoInput{display:none}
+  #photoStatus{min-height:20px;margin:10px 0 16px;color:#9ca3af;text-align:center;font-size:13px}
+  #photoGrid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+  .ph{position:relative;aspect-ratio:1;border-radius:10px;overflow:hidden;background:#1c2028;padding:0}
+  .ph img{width:100%;height:100%;object-fit:cover;display:block}
+  .ph .x{position:absolute;right:6px;top:6px;width:24px;height:24px;border-radius:50%;
+         background:rgba(0,0,0,.62);display:flex;align-items:center;justify-content:center}
+  .ph .x svg{width:12px;height:12px}
+  #photoEmpty{color:#9ca3af;font-size:14px;text-align:center;padding:24px 8px;line-height:1.5}
 </style></head><body>
 <div id="lock">
   <h1>Draw for the TV</h1>
@@ -228,7 +323,19 @@ const PHONE_PAGE = `<!doctype html>
   <button id="unlock">Unlock</button>
   <div id="lockMsg"></div>
 </div>
-<div id="tabs"><button class="tab on" data-view="draw">Draw</button><button class="tab" data-view="send">Send</button></div>
+<div id="tabs"><button class="tab on" data-view="draw">Draw</button><button class="tab" data-view="send">Send</button><button class="tab" data-view="photos">Photos</button></div>
+<div id="photosView">
+  <label id="addPhotos" for="photoInput">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="3" y="5" width="18" height="14" rx="3"/><circle cx="9" cy="10" r="1.6"/><path d="M21 16l-5-5-8 8"/>
+    </svg>Add photos
+  </label>
+  <input id="photoInput" type="file" accept="image/*" multiple>
+  <div id="photoStatus">Pick several at once. They show up in the TV screensaver.</div>
+  <div class="h" id="photoCount">On the TV</div>
+  <div id="photoGrid"></div>
+  <div id="photoEmpty" hidden>No family photos yet. Add some and they will rotate in the TV screensaver.</div>
+</div>
 <div id="sendView">
   <div class="h">Open on the TV</div>
   <div id="appGrid"></div>
@@ -346,11 +453,92 @@ function setUrgent(u) {
 modeBtns.forEach(b => b.onclick = () => setUrgent(b.hasAttribute('data-urgent')));
 document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
   document.querySelectorAll('.tab').forEach(x => x.classList.toggle('on', x === t));
-  const sendOn = t.dataset.view === 'send';
-  document.getElementById('sendView').classList.toggle('on', sendOn);
-  document.getElementById('drawView').classList.toggle('off', sendOn);
-  if (sendOn) loadApps();
+  const v = t.dataset.view;
+  document.getElementById('sendView').classList.toggle('on', v === 'send');
+  document.getElementById('photosView').classList.toggle('on', v === 'photos');
+  document.getElementById('drawView').classList.toggle('off', v !== 'draw');
+  if (v === 'send') loadApps();
+  if (v === 'photos') loadPhotos();
 });
+
+// ---- Photos tab: the family album -----------------------------------------------------------
+// Each photo is shrunk on this phone before it is sent: TV-sized (longest side 1920) for the
+// screensaver, and a small one for the grid here, so uploads stay quick on mobile data.
+const photoGrid = document.getElementById('photoGrid'), photoStatus = document.getElementById('photoStatus');
+const thumbUrls = {};
+function photoSay(msg) { photoStatus.textContent = msg; }
+async function shrink(file, longest, quality) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const s = Math.min(1, longest / Math.max(img.naturalWidth, img.naturalHeight));
+    const cv = document.createElement('canvas');
+    cv.width = Math.round(img.naturalWidth * s);
+    cv.height = Math.round(img.naturalHeight * s);
+    cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+    return cv.toDataURL('image/jpeg', quality);
+  } finally { URL.revokeObjectURL(url); }
+}
+async function thumbFor(id) {
+  if (thumbUrls[id]) return thumbUrls[id];
+  const r = await api('/photos/' + id + '/thumb');
+  if (!r.ok) throw new Error('thumb');
+  thumbUrls[id] = URL.createObjectURL(await r.blob());
+  return thumbUrls[id];
+}
+const X_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+async function loadPhotos() {
+  try {
+    const list = (await (await api('/photos')).json()).photos || [];
+    document.getElementById('photoCount').textContent = 'On the TV · ' + list.length;
+    document.getElementById('photoEmpty').hidden = list.length > 0;
+    photoGrid.textContent = '';
+    for (const p of list) {
+      const b = document.createElement('button');
+      b.className = 'ph';
+      b.setAttribute('aria-label', 'Remove this photo');
+      const img = document.createElement('img');
+      img.alt = '';
+      b.appendChild(img);
+      const x = document.createElement('span');
+      x.className = 'x';
+      x.innerHTML = X_ICON;
+      b.appendChild(x);
+      b.onclick = () => removePhoto(p.id);
+      photoGrid.appendChild(b);
+      thumbFor(p.id).then(u => { img.src = u; }).catch(() => {});
+    }
+  } catch (e) { if (e.message !== 'pin') photoSay('Could not load the album'); }
+}
+async function removePhoto(id) {
+  if (!confirm('Remove this photo from the TV?')) return;
+  try {
+    const r = await api('/photos/' + id, { method: 'DELETE' });
+    photoSay(r.ok ? 'Removed' : 'Could not remove it');
+    loadPhotos();
+  } catch (e) { if (e.message !== 'pin') photoSay('No connection'); }
+}
+document.getElementById('photoInput').onchange = async e => {
+  const files = Array.from(e.target.files || []);
+  e.target.value = '';
+  let done = 0, failed = 0;
+  // One at a time: the album list on the server is updated per upload.
+  for (const f of files) {
+    photoSay('Adding ' + (done + failed + 1) + ' of ' + files.length + '...');
+    try {
+      const image = await shrink(f, 1920, 0.85), thumb = await shrink(f, 360, 0.72);
+      const r = await api('/photos', { method: 'POST', body: JSON.stringify({ image, thumb }) });
+      if (r.ok) done++;
+      else { failed++; const j = await r.json().catch(() => ({})); if (j.error) photoSay(j.error); }
+    } catch (err) { if (err.message === 'pin') return; failed++; }
+  }
+  photoSay(done ? 'Added ' + done + (done === 1 ? ' photo' : ' photos') + '. The TV picks them up within a minute.'
+                : 'Could not add ' + (failed === 1 ? 'that photo' : 'those photos'));
+  if (failed && done) photoSay('Added ' + done + ', ' + failed + ' could not be added');
+  loadPhotos();
+};
 
 const c = document.getElementById('c'), ctx = c.getContext('2d'), wrap = document.getElementById('wrap');
 function fitSize(rescale){

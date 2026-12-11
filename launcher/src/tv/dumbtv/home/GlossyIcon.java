@@ -37,6 +37,9 @@ final class GlossyIcon {
         if ("internal.drawing".equals(id)) {
             return cached(id, GlossyIcon::drawingBoard);
         }
+        if ("internal.wrapped".equals(id)) {
+            return cached(id, GlossyIcon::wrapped);
+        }
         return null;
     }
 
@@ -47,6 +50,40 @@ final class GlossyIcon {
             cache.put(id, d);
         }
         return d;
+    }
+
+    /** TV Wrapped's seasonal tile: the year in gold foil over violet and plum light. */
+    private static Bitmap wrapped() {
+        int w = 720, h = 405;
+        Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(bmp);
+        c.drawColor(0xFF120F2A);
+        Paint glow = new Paint(Paint.ANTI_ALIAS_FLAG);
+        glow.setShader(new RadialGradient(w * 0.15f, h * 0.1f, w * 0.7f,
+                new int[] {0xB33B2A8A, 0x00120F2A}, null, Shader.TileMode.CLAMP));
+        c.drawRect(0, 0, w, h, glow);
+        glow.setShader(new RadialGradient(w * 0.9f, h * 0.95f, w * 0.6f,
+                new int[] {0x998A2A5E, 0x00120F2A}, null, Shader.TileMode.CLAMP));
+        c.drawRect(0, 0, w, h, glow);
+
+        java.util.Calendar cal = java.util.Calendar.getInstance();
+        int year = cal.get(java.util.Calendar.MONTH) == java.util.Calendar.JANUARY
+                ? cal.get(java.util.Calendar.YEAR) - 1 : cal.get(java.util.Calendar.YEAR);
+        Paint big = new Paint(Paint.ANTI_ALIAS_FLAG);
+        big.setTypeface(android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD));
+        big.setTextSize(h * 0.42f);
+        big.setTextAlign(Paint.Align.CENTER);
+        big.setShader(new LinearGradient(0, h * 0.2f, 0, h * 0.62f,
+                new int[] {0xFFFFF3CF, 0xFFF3D58C, 0xFFD3A24B, 0xFFEAC97B}, null, Shader.TileMode.CLAMP));
+        c.drawText(String.valueOf(year), w / 2f, h * 0.60f, big);
+        Paint small = new Paint(Paint.ANTI_ALIAS_FLAG);
+        small.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL));
+        small.setTextSize(h * 0.10f);
+        small.setLetterSpacing(0.35f);
+        small.setTextAlign(Paint.Align.CENTER);
+        small.setColor(0xE6FFFFFF);
+        c.drawText("WRAPPED", w / 2f + h * 0.017f, h * 0.80f, small);
+        return bmp;
     }
 
     /** A pencil mark on a warm pink-to-violet glow, for the Drawing Board tile: same glass

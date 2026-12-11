@@ -81,6 +81,22 @@ public final class Options extends Activity {
         finish();
     }
 
+    /**
+     * Android also calls onUserLeaveHint when this screen opens another one of ours (the
+     * keyboard, a preview, TV Wrapped), which would close this screen underneath it. Screens
+     * opened from here are marked as not the user leaving, so only Home closes this one.
+     */
+    @Override
+    public void startActivityForResult(android.content.Intent intent, int requestCode, android.os.Bundle options) {
+        intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NO_USER_ACTION);
+        // Our own screen on top (not an app elsewhere): Back from it should come back here.
+        String target = intent.getComponent() == null ? "" : intent.getComponent().getPackageName();
+        openedOwn = getPackageName().equals(target);
+        super.startActivityForResult(intent, requestCode, options);
+    }
+
+    private boolean openedOwn;
+
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -151,16 +167,19 @@ public final class Options extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        openedOwn = false;
         cfg.refresh();
         if (current >= 0) rebuild(null);
     }
 
     /** Options lives in the home screen's task; closing it whenever it leaves the screen makes
-     * HOME always land on the home screen, not back here (see the Fire OS 6 Keeper). */
+     * HOME always land on the home screen, not back here (see the Fire OS 6 Keeper). The one
+     * exception is one of our own screens opened from here (TV Wrapped, the screensaver preview,
+     * the keyboard): Back from those returns here, and Home is still handled by onUserLeaveHint. */
     @Override
     protected void onStop() {
         super.onStop();
-        finish();
+        if (!openedOwn) finish();
     }
 
     // ---- categories ------------------------------------------------------------------------
@@ -330,6 +349,8 @@ public final class Options extends Activity {
     }
 
     private void system() {
+        action("Watch TV Wrapped", "Your year on the TV, in a few cards. Left and right to step, Back to leave.", () ->
+                startActivity(new android.content.Intent(this, WrappedActivity.class)));
         action("Open Amazon's home screen", "For anything only Amazon's home screen can do.", () -> {
             Guard.amazon(this);
             finish();

@@ -15,6 +15,7 @@
  * /photos         POST    phone adds one { image, thumb } (JPEG data URLs, already resized)
  * /photos/:id     GET     the full photo (TV); /photos/:id/thumb the small one (phone)
  * /photos/:id     DELETE  removes it from the album (and from the TV at its next sync)
+ * /stats  GET   family moments for TV Wrapped: { drawings, notes, photos, since }
  *
  * Access: every endpoint except /phone needs either the family PIN (X-Pin header, from the phone
  * page) or the TV's own key (X-TV-Key header, kept in the TV's home.conf as worker.key). Both live
@@ -92,6 +93,7 @@ export default {
       }
       cmd.id = Date.now();
       await env.DRAWING.put("cmd", JSON.stringify(cmd));
+      if (cmd.type === "note") await bump(env, "notes");
       return json({ ok: true, id: cmd.id });
     }
 
@@ -104,10 +106,18 @@ export default {
 
     if (url.pathname.startsWith("/photos")) return photos(request, env, url);
 
+    if (url.pathname === "/stats" && request.method === "GET") {
+      const [counts, list] = await Promise.all([env.DRAWING.get("counts"), env.DRAWING.get("photos")]);
+      const c = JSON.parse(counts || "{}");
+      return json({ drawings: c.drawings || 0, notes: c.notes || 0,
+        photos: JSON.parse(list || "[]").length, since: c.since || null });
+    }
+
     if (url.pathname === "/draw" && request.method === "POST") {
       const body = await request.json();
       if (!body.image) return json({ error: "missing image" }, 400);
       await env.DRAWING.put("latest", JSON.stringify({ image: body.image, updated: Date.now() }));
+      await bump(env, "drawings");
       return json({ ok: true });
     }
 
@@ -138,6 +148,14 @@ export default {
     return json({ error: "not found" }, 404);
   },
 };
+
+/** Counts a family moment (a drawing or a note) for TV Wrapped. Counting started Dec 11, 2026. */
+async function bump(env, what) {
+  const c = JSON.parse((await env.DRAWING.get("counts")) || "{}");
+  c[what] = (c[what] || 0) + 1;
+  if (!c.since) c.since = Date.now();
+  await env.DRAWING.put("counts", JSON.stringify(c));
+}
 
 // ---- family album ---------------------------------------------------------------------------
 // Photos are resized on the phone before upload (TV-sized, plus a small thumbnail for the phone's

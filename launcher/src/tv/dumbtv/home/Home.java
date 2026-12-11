@@ -312,6 +312,21 @@ public final class Home extends Activity {
             }
         }
 
+        // New Year's week: TV Wrapped is ready. Comes back now and then until someone watches it.
+        java.util.Calendar now = java.util.Calendar.getInstance();
+        String year = String.valueOf(now.get(java.util.Calendar.YEAR) - 1);
+        if (wrappedSeason() && now.get(java.util.Calendar.MONTH) == java.util.Calendar.JANUARY
+                && !year.equals(cfg.get("wrapped.seen", ""))
+                && canNotify("notice.wrapped.last", 3 * 60 * 60 * 1000L)) {
+            cfg.set("notice.wrapped.last", String.valueOf(System.currentTimeMillis()));
+            notice.show(Icon.Kind.SPARKLE, "Your " + year + " on the TV is ready — OK to watch",
+                    cfg.accent(), 15_000, () -> {
+                        cfg.set("wrapped.seen", year);
+                        startActivity(new Intent(this, WrappedActivity.class));
+                    }, () -> {});
+            return;
+        }
+
         if (canNotify("notice.storage.last", 24 * 60 * 60 * 1000L) && storageLow()) {
             cfg.set("notice.storage.last", String.valueOf(System.currentTimeMillis()));
             notice.show(Icon.Kind.STORAGE, "Storage is getting full \u2014 OK to open Fire TV settings",
@@ -1075,7 +1090,10 @@ public final class Home extends Activity {
 
         boolean enabled = !Catalog.INPUTS.equals(row.kind) || "on".equals(cfg.get(Config.INPUTS));
         List<Item> shown = enabled ? new ArrayList<>(Catalog.visible(cfg, row.kind, row.all)) : new ArrayList<>();
-        if (Catalog.APPS.equals(row.kind)) shown.add(drawingBoardTile());
+        if (Catalog.APPS.equals(row.kind)) {
+            shown.add(drawingBoardTile());
+            if (wrappedSeason()) shown.add(wrappedTile());
+        }
         int[] size = cardSize(shown.size());
         int w = size[0], h = Catalog.APPS.equals(row.kind) ? size[1] : Math.round(size[1] * 0.56f);
         String labels = cfg.get(Config.LABELS);
@@ -1425,9 +1443,22 @@ public final class Home extends Activity {
         return it;
     }
 
+    /** TV Wrapped's own tile, from New Year's Eve to a week into January. */
+    private Item wrappedTile() {
+        Item it = new Item("internal.wrapped", "TV Wrapped", new Intent(this, WrappedActivity.class));
+        it.banner = GlossyIcon.forPackage(it.id);
+        return it;
+    }
+
+    static boolean wrappedSeason() {
+        java.util.Calendar c = java.util.Calendar.getInstance();
+        int m = c.get(java.util.Calendar.MONTH), d = c.get(java.util.Calendar.DAY_OF_MONTH);
+        return (m == java.util.Calendar.DECEMBER && d == 31) || (m == java.util.Calendar.JANUARY && d <= 7);
+    }
+
     private void open(Tile t) {
         playLaunch(t);
-        if ("internal.drawing".equals(t.item.id)) {
+        if (t.item.id.startsWith("internal.")) {
             // Our own screen, not an external app: plain startActivity, same task, so BACK
             // returns here directly, the same pattern the built-in input screen already uses.
             startActivity(t.item.intent);

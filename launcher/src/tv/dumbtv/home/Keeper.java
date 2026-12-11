@@ -37,6 +37,24 @@ public final class Keeper extends Service {
     private long lastLaunchAttempt;
     private int failStreak;
     private String topClass;
+    /** What is in front right now, kept between polls (a poll only sees recent switches). */
+    private String frontPkg, frontClass;
+    private boolean frontTried;
+    private WatchLog watchLog;
+
+    /** Once a minute: one minute of whatever is in front goes into TV Wrapped's diary. */
+    private final Runnable logMinute = new Runnable() {
+        @Override
+        public void run() {
+            try {
+                if (watchLog == null) watchLog = new WatchLog(Keeper.this);
+                watchLog.minute(frontPkg, frontClass);
+            } catch (Throwable ignored) {
+                // never let the diary take the watchdog down
+            }
+            worker.postDelayed(this, 60_000);
+        }
+    };
 
     /** Lets Amazon's home stay on screen until the user opens another app, like Guard.pause(). */
     static void pause() {
@@ -78,12 +96,14 @@ public final class Keeper extends Service {
         worker = new Handler(thread.getLooper());
         worker.post(poll);
         worker.postDelayed(this::firstStart, 2500);
+        worker.postDelayed(logMinute, 60_000);
         // Send to TV listens from here too, so it works while another app is in front.
         Remote.start(this);
     }
 
     @Override
     public void onDestroy() {
+        if (worker != null && watchLog != null) worker.post(watchLog::flush);
         if (thread != null) thread.quitSafely();
         super.onDestroy();
     }
@@ -166,7 +186,29 @@ public final class Keeper extends Service {
                 topClass = e.getClassName();
             }
         }
+        if (top != null) {
+            frontPkg = top;
+            frontClass = topClass;
+        } else if (frontPkg == null && !frontTried) {
+            frontTried = true; // a 6-hour look-back once, not on every quarter-second poll
+            frontPkg = initialFront(now);
+        }
         return top;
+    }
+
+    /** After a restart: the last app that came to the front in the past few hours, if any. */
+    private String initialFront(long now) {
+        UsageEvents events = usage.queryEvents(now - 6 * 3600_000L, now);
+        UsageEvents.Event e = new UsageEvents.Event();
+        String last = "";
+        while (events.hasNextEvent()) {
+            events.getNextEvent(e);
+            if (e.getEventType() == UsageEvents.Event.MOVE_TO_FOREGROUND) {
+                last = e.getPackageName();
+                frontClass = e.getClassName();
+            }
+        }
+        return last.isEmpty() ? null : last;
     }
 
     private void launch(long now) {

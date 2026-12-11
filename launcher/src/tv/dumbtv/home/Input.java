@@ -108,6 +108,17 @@ public final class Input extends Activity {
         finish();
     }
 
+    /**
+     * Android also calls onUserLeaveHint when this screen opens another one of ours (the
+     * keyboard, a preview, TV Wrapped), which would close this screen underneath it. Screens
+     * opened from here are marked as not the user leaving, so only Home closes this one.
+     */
+    @Override
+    public void startActivityForResult(android.content.Intent intent, int requestCode, android.os.Bundle options) {
+        intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NO_USER_ACTION);
+        super.startActivityForResult(intent, requestCode, options);
+    }
+
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);

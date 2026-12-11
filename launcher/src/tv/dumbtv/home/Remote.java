@@ -253,6 +253,11 @@ final class Remote {
         }
     }
 
+    /** A signed GET to the Worker, for other screens (TV Wrapped's family counts). Blocking. */
+    static String get(Context c, String path) throws Exception {
+        return request(c, "GET", path, null);
+    }
+
     private static String request(Context c, String method, String path, String body) throws Exception {
         HttpURLConnection conn = (HttpURLConnection) new URL(BASE + path).openConnection();
         try {

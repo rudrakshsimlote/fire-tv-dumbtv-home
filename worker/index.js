@@ -138,6 +138,9 @@ function json(obj, status = 200) {
   });
 }
 
+// PHONE_PAGE is one big template literal: a backslash escape inside it (like \' in a JS string)
+// is consumed here, not passed through to the browser. That once broke the whole page's script,
+// so strings in the page that contain an apostrophe use double quotes instead.
 const PHONE_PAGE = `<!doctype html>
 <html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
@@ -271,7 +274,7 @@ async function tryPin(p){
     const r = await fetch('/check', { method: 'POST', headers: { 'x-pin': p } });
     if (r.ok) { pin = p; savePin(p); lock.classList.add('hidden'); lockMsg.textContent = ''; return; }
     if (r.status === 429) { showLock('Too many wrong tries. Wait 15 minutes.'); return; }
-    showLock('That PIN didn\'t work');
+    showLock("That PIN didn't work");
   } catch (e) { showLock('No connection'); }
 }
 document.getElementById('unlock').onclick = () => { if (pinBox.value.length === 4) tryPin(pinBox.value); };
@@ -309,7 +312,7 @@ async function loadApps() {
       b.onclick = () => send({ type: 'app', pkg: a.pkg }, 'Opening ' + a.label + ' on the TV');
       grid.appendChild(b);
     }
-  } catch (e) { if (e.message !== 'pin') grid.textContent = 'Could not load the TV\'s apps'; }
+  } catch (e) { if (e.message !== 'pin') grid.textContent = "Could not load the TV's apps"; }
 }
 const noteBox = document.getElementById('note');
 document.querySelectorAll('.preset').forEach(p => p.onclick = () => { noteBox.value = p.textContent; });

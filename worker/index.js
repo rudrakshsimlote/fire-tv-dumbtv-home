@@ -366,7 +366,7 @@ const PHONE_PAGE = `<!doctype html>
     <button class="preset">Pause it, I'm coming</button>
   </div>
   <div id="mode"><button class="on">Normal</button><button data-urgent>Urgent</button></div>
-  <div id="modeHint">A big banner at the top of the TV for 15 seconds</div>
+  <div id="modeHint">A big banner on the TV for 15 seconds, or when it is next turned on</div>
   <button id="sendNote">Show on TV</button>
   <div id="sendStatus"></div>
 </div>
@@ -465,8 +465,8 @@ function setUrgent(u) {
   modeBtns.forEach(b => b.classList.toggle('on', b.hasAttribute('data-urgent') === u));
   document.getElementById('sendNote').classList.toggle('urgent', u);
   document.getElementById('modeHint').textContent = u
-    ? 'Fills the TV screen with a chime until someone presses a button'
-    : 'A big banner at the top of the TV for 15 seconds';
+    ? 'Turns the TV on if needed, fills the screen and chimes until someone presses a button'
+    : 'A big banner on the TV for 15 seconds, or when it is next turned on';
 }
 modeBtns.forEach(b => b.onclick = () => setUrgent(b.hasAttribute('data-urgent')));
 document.querySelectorAll('.tab').forEach(t => t.onclick = () => {

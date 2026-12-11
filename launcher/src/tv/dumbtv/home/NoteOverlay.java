@@ -60,8 +60,64 @@ final class NoteOverlay {
         return Settings.canDrawOverlays(c);
     }
 
+    /** A normal note that arrived with the TV off, waiting for someone to turn it on. */
+    private static String pending;
+    private static long pendingAt;
+    private static final long PENDING_FOR_MS = 30 * 60_000L;
+    private static boolean screenWatch;
+    /** The TV takes a few seconds to come on after a wake; the chime waits for it. */
+    private static final long WAKE_SETTLE_MS = 5000;
+
     static void show(Context c, String text, boolean urgent) {
         Context app = c.getApplicationContext();
+        android.os.PowerManager pm = (android.os.PowerManager) app.getSystemService(Context.POWER_SERVICE);
+        boolean off = pm != null && !pm.isInteractive();
+        if (off && !urgent) {
+            // Normal notes never wake the TV: this one waits, and shows when someone turns it on.
+            pending = text;
+            pendingAt = System.currentTimeMillis();
+            watchScreen(app);
+            android.util.Log.i("dumbtv", "note overlay: TV is off, holding the note");
+            return;
+        }
+        if (off) wake(pm);
+        chimeDelay = off ? WAKE_SETTLE_MS : 0;
+        showNow(app, text, urgent);
+    }
+
+    private static long chimeDelay;
+
+    /**
+     * Turns the stick's screen on. Waking the stick is what makes Fire OS send the TV the HDMI-CEC
+     * "turn on and switch to me" message, the same as pressing a button on the remote.
+     */
+    @SuppressWarnings("deprecation") // FULL_WAKE_LOCK + ACQUIRE_CAUSES_WAKEUP is how 7.1 does it
+    private static void wake(android.os.PowerManager pm) {
+        android.os.PowerManager.WakeLock lock = pm.newWakeLock(
+                android.os.PowerManager.FULL_WAKE_LOCK | android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP
+                        | android.os.PowerManager.ON_AFTER_RELEASE, "dumbtv:urgent-note");
+        lock.acquire(10_000);
+        android.util.Log.i("dumbtv", "note overlay: woke the TV for an urgent note");
+    }
+
+    /** Shows a held note when the TV comes back on, if it is still recent enough to matter. */
+    private static void watchScreen(Context app) {
+        if (screenWatch) return;
+        screenWatch = true;
+        app.registerReceiver(new android.content.BroadcastReceiver() {
+            @Override
+            public void onReceive(Context c, android.content.Intent i) {
+                String text = pending;
+                pending = null;
+                if (text == null || System.currentTimeMillis() - pendingAt > PENDING_FOR_MS) return;
+                android.util.Log.i("dumbtv", "note overlay: TV on, showing the held note");
+                // A moment for the TV to come up, so the banner isn't half over before it's seen.
+                ui.postDelayed(() -> showNow(c.getApplicationContext(), text, false), WAKE_SETTLE_MS);
+            }
+        }, new android.content.IntentFilter(android.content.Intent.ACTION_SCREEN_ON));
+    }
+
+    private static void showNow(Context app, String text, boolean urgent) {
         // The same note again while it's up: restart its timer and nudge it, don't stack a copy.
         if (shown != null && !urgent && !shownUrgent && banner != null) {
             if (!text.equals(shownText)) banner.setText(text);
@@ -281,6 +337,8 @@ final class NoteOverlay {
         WindowManager.LayoutParams lp = params(true);
         lp.width = WindowManager.LayoutParams.MATCH_PARENT;
         lp.height = WindowManager.LayoutParams.MATCH_PARENT;
+        // Stays on screen for as long as it's up, even on a TV that was just woken for it.
+        lp.flags |= WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
         if (!add(c, root, lp)) return;
         shown = root;
         shownUrgent = true;
@@ -307,8 +365,9 @@ final class NoteOverlay {
         final Snow s = snow;
         root.setTag(s);
 
-        chime(c);
-        ui.postDelayed(autoClose, URGENT_MS);
+        Context chimeCtx = c;
+        ui.postDelayed(() -> chime(chimeCtx), chimeDelay);
+        ui.postDelayed(autoClose, URGENT_MS + chimeDelay);
     }
 
     private static final Runnable autoClose = () -> remove(false);

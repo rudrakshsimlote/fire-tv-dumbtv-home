@@ -409,18 +409,21 @@ final class Screensaver extends FrameLayout {
         List<ValueAnimator> photoAnims = slotAnims.get(slot);
         float d = Ui.dp(getContext(), 1);
         float dir = Math.random() < 0.5 ? -1f : 1f;
-        v.setScaleX(1f);
-        v.setScaleY(1f);
+        // Never below this zoom: the sideways pan would otherwise uncover a strip at the edge.
+        int w = getWidth() > 0 ? getWidth() : getResources().getDisplayMetrics().widthPixels;
+        float min = 1f + (2 * 18f * d + 4f) / w;
+        v.setScaleX(min);
+        v.setScaleY(min);
         v.setTranslationX(-18f * d * dir);
         if (forever) {
-            photoAnims.add(loop(ObjectAnimator.ofFloat(v, "scaleX", 1f, 1.08f), 40_000));
-            photoAnims.add(loop(ObjectAnimator.ofFloat(v, "scaleY", 1f, 1.08f), 40_000));
+            photoAnims.add(loop(ObjectAnimator.ofFloat(v, "scaleX", min, min + 0.07f), 40_000));
+            photoAnims.add(loop(ObjectAnimator.ofFloat(v, "scaleY", min, min + 0.07f), 40_000));
             photoAnims.add(loop(ObjectAnimator.ofFloat(v, "translationX", -18f * d, 18f * d), 55_000));
             return;
         }
         ObjectAnimator a = ObjectAnimator.ofPropertyValuesHolder(v,
-                android.animation.PropertyValuesHolder.ofFloat("scaleX", 1f, 1.07f),
-                android.animation.PropertyValuesHolder.ofFloat("scaleY", 1f, 1.07f),
+                android.animation.PropertyValuesHolder.ofFloat("scaleX", min, min + 0.06f),
+                android.animation.PropertyValuesHolder.ofFloat("scaleY", min, min + 0.06f),
                 android.animation.PropertyValuesHolder.ofFloat("translationX", -18f * d * dir, 18f * d * dir));
         a.setDuration(ROTATE_MS + FADE_MS * 2);
         a.setInterpolator(new android.view.animation.LinearInterpolator());

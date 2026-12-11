@@ -19,6 +19,10 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.BLUETOOTH" />
+    <!-- Notes from the family phone page, shown over whatever is playing (NoteOverlay). Fire OS
+         has no settings screen for it: granted once with
+         adb shell appops set tv.dumbtv.home SYSTEM_ALERT_WINDOW allow -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <application
         android:label="@string/app_name"

@@ -15,7 +15,7 @@ import java.io.IOException;
  * the system-sounds stream muted, which would make a toggle that seems to do nothing.
  */
 final class FocusSound {
-    private static final int RATE = 44100;
+    static final int RATE = 44100;
     private static final float VOLUME = 0.22f;
     private static SoundPool pool;
     private static int id;
@@ -74,7 +74,8 @@ final class FocusSound {
         }
     }
 
-    private static byte[] header(int dataLen) {
+    /** A 16-bit mono PCM WAV header; also used for {@link NoteOverlay}'s chime. */
+    static byte[] header(int dataLen) {
         byte[] h = new byte[44];
         put(h, 0, "RIFF");
         le(h, 4, 36 + dataLen, 4);

@@ -27,6 +27,8 @@ import java.util.List;
  * Worker checks against the list this TV published, and this class checks again against what is
  * actually installed). A "note" command shows on the home screen's notice pill when Home is in
  * front, and as a plain Android toast over anything else, since this app doesn't draw over others.
+ * Once "draw over other apps" is granted (adb, once), notes use {@link NoteOverlay} instead: a
+ * big banner, or a full-screen takeover with a chime for urgent ones.
  */
 final class Remote {
     private static final String BASE = "https://dumbtv-services.rudrakshsimlote.workers.dev";
@@ -88,7 +90,7 @@ final class Remote {
         if (now - id > MAX_AGE_MS) return;
         String type = cmd.optString("type");
         if ("app".equals(type)) ui.post(() -> open(c, cmd.optString("pkg")));
-        else if ("note".equals(type)) ui.post(() -> note(c, cmd.optString("text")));
+        else if ("note".equals(type)) ui.post(() -> note(c, cmd.optString("text"), cmd.optBoolean("urgent")));
     }
 
     private static void open(Context c, String pkg) {
@@ -107,8 +109,14 @@ final class Remote {
         android.util.Log.w("dumbtv", "remote: refused " + pkg + " (not a home-screen app)");
     }
 
-    private static void note(Context c, String text) {
+    private static void note(Context c, String text, boolean urgent) {
         if (text.isEmpty()) return;
+        // The big banner / takeover, over anything, when the TV allows drawing over apps.
+        if (NoteOverlay.allowed(c)) {
+            android.util.Log.i("dumbtv", "remote: note (overlay" + (urgent ? ", urgent" : "") + ")");
+            NoteOverlay.show(c, text, urgent);
+            return;
+        }
         android.util.Log.i("dumbtv", "remote: note (" + (home != null ? "home" : "toast") + ")");
         Notes h = home;
         if (h != null) h.showNote(text);

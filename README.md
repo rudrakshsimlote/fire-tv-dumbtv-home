@@ -145,6 +145,17 @@ adb shell appops set tv.dumbtv.home GET_USAGE_STATS allow
 
 then selecting it as Home the normal Android way (press Home, pick it, "always").
 
+Notes sent from the phone page show as a big banner (or, for urgent ones, a
+full-screen takeover with a chime) over whatever is playing. That needs
+"draw over other apps", which Fire OS has no settings screen for:
+
+```
+adb shell appops set tv.dumbtv.home SYSTEM_ALERT_WINDOW allow
+```
+
+Without it, notes fall back to a small pill on the home screen and a toast
+elsewhere.
+
 ## Credits
 
 - [humblemuzzu/dumbtv](https://github.com/humblemuzzu/dumbtv) — the base

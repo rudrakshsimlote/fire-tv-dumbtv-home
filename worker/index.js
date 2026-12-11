@@ -9,7 +9,7 @@
  * /check  POST  the phone page checks a family PIN before unlocking
  * /apps   POST  TV publishes its home-screen apps { apps: [{ pkg, label }] }
  * /apps   GET   phone page reads that list for its Send tab
- * /send   POST  phone sends { type: "app", pkg } or { type: "note", text }
+ * /send   POST  phone sends { type: "app", pkg } or { type: "note", text, urgent }
  * /send   GET   TV polls for the latest command: { cmd, now }
  *
  * Access: every endpoint except /phone needs either the family PIN (X-Pin header, from the phone
@@ -82,7 +82,7 @@ export default {
       } else if (body.type === "note") {
         const text = String(body.text || "").trim().slice(0, 80);
         if (!text) return json({ error: "empty note" }, 400);
-        cmd = { type: "note", text };
+        cmd = { type: "note", text, urgent: body.urgent === true };
       } else {
         return json({ error: "unknown type" }, 400);
       }
@@ -213,6 +213,12 @@ const PHONE_PAGE = `<!doctype html>
   .presets{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 14px}
   .preset{background:#1c2028;padding:10px 14px;border-radius:999px;font-size:14px}
   #sendNote{width:100%;background:#2563eb;font-weight:600}
+  #sendNote.urgent{background:#dc2626}
+  #mode{display:flex;background:#161a22;border:2px solid #2a3140;border-radius:12px;padding:4px;margin:0 0 6px}
+  #mode button{flex:1;background:none;color:#9ca3af;padding:10px;font-weight:600;border-radius:8px}
+  #mode button.on{background:#2563eb;color:#fff}
+  #mode button.on[data-urgent]{background:#dc2626}
+  #modeHint{color:#9ca3af;font-size:13px;margin:0 0 14px;min-height:18px}
   #sendStatus{min-height:20px;margin-top:14px;color:#9ca3af;text-align:center;font-size:14px}
 </style></head><body>
 <div id="lock">
@@ -234,6 +240,8 @@ const PHONE_PAGE = `<!doctype html>
     <button class="preset">Time for bed</button>
     <button class="preset">Pause it, I'm coming</button>
   </div>
+  <div id="mode"><button class="on">Normal</button><button data-urgent>Urgent</button></div>
+  <div id="modeHint">A big banner at the top of the TV for 15 seconds</div>
   <button id="sendNote">Show on TV</button>
   <div id="sendStatus"></div>
 </div>
@@ -319,9 +327,23 @@ document.querySelectorAll('.preset').forEach(p => p.onclick = () => { noteBox.va
 document.getElementById('sendNote').onclick = () => {
   const text = noteBox.value.trim();
   if (!text) { say('Type a message first'); return; }
-  send({ type: 'note', text }, 'Shown on the TV');
+  send({ type: 'note', text, urgent }, urgent ? 'Shown full screen on the TV' : 'Shown on the TV');
   noteBox.value = '';
+  setUrgent(false);
 };
+// Normal: a banner over the show. Urgent: fills the screen with a chime until someone presses a
+// button. It goes back to Normal after each send so nobody fires off an urgent one by accident.
+let urgent = false;
+const modeBtns = document.querySelectorAll('#mode button');
+function setUrgent(u) {
+  urgent = u;
+  modeBtns.forEach(b => b.classList.toggle('on', b.hasAttribute('data-urgent') === u));
+  document.getElementById('sendNote').classList.toggle('urgent', u);
+  document.getElementById('modeHint').textContent = u
+    ? 'Fills the TV screen with a chime until someone presses a button'
+    : 'A big banner at the top of the TV for 15 seconds';
+}
+modeBtns.forEach(b => b.onclick = () => setUrgent(b.hasAttribute('data-urgent')));
 document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
   document.querySelectorAll('.tab').forEach(x => x.classList.toggle('on', x === t));
   const sendOn = t.dataset.view === 'send';

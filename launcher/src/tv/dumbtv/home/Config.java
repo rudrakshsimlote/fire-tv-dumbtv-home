@@ -92,7 +92,11 @@ final class Config {
             new String[] {"auto", "off"},
             new String[] {"After 11 pm", "Off"});
 
-    static final Choice[] CHOICES = {ACCENT, TILES, LAYOUT, LABELS, CLOCK, INPUTS, SWITCH, BACKGROUND, DIM, ROTATE, SAVER, NIGHT};
+    static final Choice SOUND = new Choice("sound", "Focus sound", "off",
+            new String[] {"off", "on"},
+            new String[] {"Off", "On"});
+
+    static final Choice[] CHOICES = {ACCENT, TILES, LAYOUT, LABELS, CLOCK, INPUTS, SWITCH, BACKGROUND, DIM, ROTATE, SAVER, NIGHT, SOUND};
 
     /** Night mode is on: 11 pm to 6 am unless turned off. night.force=on/off overrides the clock,
      * which is how it gets tested in the daytime. */

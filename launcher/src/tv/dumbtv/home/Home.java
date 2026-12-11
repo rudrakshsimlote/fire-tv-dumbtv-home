@@ -212,6 +212,7 @@ public final class Home extends Activity {
         f.addDataScheme("package");
         registerReceiver(packages, f);
         Keeper.start(this);
+        FocusSound.init(this);
         if (tv != null) tv.registerCallback(inputWatch, ui);
         firstApps(catalog);
         loadInputs();
@@ -577,6 +578,7 @@ public final class Home extends Activity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
+        if (e.getAction() == KeyEvent.ACTION_DOWN) FocusSound.keyPressed();
         // A press while settling only wakes the screen: it must not also open the focused tile.
         if (settling) {
             if (e.getAction() == KeyEvent.ACTION_DOWN) {
@@ -1070,6 +1072,7 @@ public final class Home extends Activity {
                 if (has) {
                     focusBackground(((Tile) v).item);
                     appLight((Tile) v);
+                    FocusSound.tick(cfg);
                 }
             });
             t.setOnLongClickListener(v -> {

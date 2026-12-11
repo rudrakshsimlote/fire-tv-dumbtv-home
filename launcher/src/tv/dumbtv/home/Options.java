@@ -263,6 +263,8 @@ public final class Options extends Activity {
                 "The clock format on the home screen.");
         choice(Config.NIGHT, new String[] {"After 11 pm", "Off"}, 2,
                 "Warmer and dimmer from 11 pm to 6 am, like Night Shift on a phone. Home screen only.");
+        choice(Config.SOUND, new String[] {"Off", "On"}, 2,
+                "A soft tick as you move between tiles on the home screen.");
     }
 
     private void background() {

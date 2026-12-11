@@ -6,11 +6,16 @@ import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
 import android.graphics.LinearGradient;
+import android.graphics.Paint;
+import android.graphics.RadialGradient;
 import android.graphics.Matrix;
 import android.graphics.Shader;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.format.DateFormat;
@@ -42,6 +47,17 @@ final class Screensaver extends FrameLayout {
     private final TextView title, clock;
     private final Embers embers;
     private final Diya diya, diyaRight;
+    /** The holiday theme's layers (screensaver.theme=holiday); the Diwali ones above stay for
+     * screensaver.theme=diwali, so switching back next year is one line in home.conf. */
+    private final Snow snow;
+    private final Lights lights;
+    private final View vignette;
+    private boolean holiday;
+    /** Plays whatever is in the settings folder's music/ directory; screensaver.music=off mutes it. */
+    private final ScreensaverMusic music;
+    /** The holiday theme's caption; the Diwali theme keeps the caption/line layout below. */
+    private final HolidayTitle holidayTitle;
+    private final View scrim;
     private final LinearLayout line;
     /** Drives the caption's float, sway and gold shimmer; one frame callback, stopped with the rest. */
     private TimeAnimator motion;
@@ -71,13 +87,40 @@ final class Screensaver extends FrameLayout {
         photo.setAlpha(0f);
         addView(photo, new LayoutParams(MATCH, MATCH));
 
-        View scrim = new View(c);
+        scrim = new View(c);
         scrim.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
                 new int[] {0x26000000, 0x00000000, 0x00000000, 0x99000000, 0xE6000000}));
         addView(scrim, new LayoutParams(MATCH, MATCH));
 
+        // Darkens the corners so the caption and lights read cleanly over any photo without
+        // dimming the faces in the middle.
+        vignette = new View(c) {
+            private final Paint p = new Paint();
+
+            @Override
+            protected void onSizeChanged(int w, int h, int ow, int oh) {
+                p.setShader(new RadialGradient(w / 2f, h * 0.42f, Math.max(w, h) * 0.72f,
+                        new int[] {0x00000000, 0x00000000, 0x99000000}, new float[] {0f, 0.55f, 1f},
+                        Shader.TileMode.CLAMP));
+            }
+
+            @Override
+            protected void onDraw(Canvas canvas) {
+                canvas.drawRect(0, 0, getWidth(), getHeight(), p);
+            }
+        };
+        addView(vignette, new LayoutParams(MATCH, MATCH));
+
         embers = new Embers(c);
         addView(embers, new LayoutParams(MATCH, MATCH));
+
+        lights = new Lights(c);
+        addView(lights, new LayoutParams(MATCH, Ui.dp(c, 140), Gravity.TOP));
+        snow = new Snow(c);
+        addView(snow, new LayoutParams(MATCH, MATCH));
+        music = new ScreensaverMusic(c);
+        holidayTitle = new HolidayTitle(c);
+        addView(holidayTitle, new LayoutParams(MATCH, Ui.dp(c, 330), Gravity.BOTTOM));
 
         caption = new LinearLayout(c);
         caption.setOrientation(LinearLayout.VERTICAL);
@@ -126,20 +169,42 @@ final class Screensaver extends FrameLayout {
         if (running) return;
         running = true;
         cfg.refresh(); // shares the launcher's process: pick up edits made since it loaded the file
+        holiday = "holiday".equals(cfg.get("screensaver.theme", "diwali"));
+        applyTheme();
         setCaption(cfg.screensaverCaption());
         updateClock();
         handler.postDelayed(tick, 20_000);
         loadPhoto();
-        embers.start();
-        diya.start();
-        diyaRight.start();
+        if (!"off".equals(cfg.get("screensaver.music", "on"))) {
+            int pct = 60;
+            try {
+                pct = Integer.parseInt(cfg.get("screensaver.music.volume", "60").trim());
+            } catch (NumberFormatException ignored) {
+            }
+            // cfg.dir, not the photo's folder: a photo picked from screensaver/ lives one level down.
+            music.start(new File(cfg.dir, "music"),
+                    Math.max(0, Math.min(100, pct)) / 100f);
+        }
+        if (holiday) {
+            holidayTitle.setCaption(cfg.screensaverCaption());
+            updateClock();
+            holidayTitle.start();
+            lights.start();
+            snow.start();
+        } else {
+            embers.start();
+            diya.start();
+            diyaRight.start();
+        }
         float dp1 = Ui.dp(getContext(), 1);
         motion = new TimeAnimator();
         motion.setTimeListener((a, total, dt) -> {
             float t = total / 1000f;
             // Float like a lantern on warm air, with a slight hanging-decoration sway.
-            line.setTranslationY((float) Math.sin(t * 1.15) * 6f * dp1);
-            line.setRotation((float) Math.sin(t * 0.62) * 1.1f);
+            line.setTranslationY((float) Math.sin(t * 1.15) * (holiday ? 3f : 6f) * dp1);
+            // The lantern sway suits the diyas; inside the holiday glass panel it would look like
+            // the text was sliding around loose, so that theme only floats.
+            line.setRotation(holiday ? 0f : (float) Math.sin(t * 0.62) * 1.1f);
             // One shimmer sweep across the letters every few seconds, eased in and out.
             float p = t % 5.5f;
             float x = -band * 2;
@@ -164,6 +229,10 @@ final class Screensaver extends FrameLayout {
     void stop() {
         running = false;
         handler.removeCallbacks(tick);
+        music.stop();
+        holidayTitle.stop();
+        snow.stop();
+        lights.stop();
         embers.stop();
         diya.stop();
         diyaRight.stop();
@@ -183,7 +252,7 @@ final class Screensaver extends FrameLayout {
     private void setCaption(String text) {
         title.setText(text);
         title.setVisibility(text.isEmpty() ? GONE : VISIBLE);
-        boolean icon = !text.isEmpty() && !"none".equals(cfg.get("screensaver.icon", "diya"));
+        boolean icon = !holiday && !text.isEmpty() && !"none".equals(cfg.get("screensaver.icon", "diya"));
         diya.setVisibility(icon ? VISIBLE : GONE);
         diyaRight.setVisibility(icon ? VISIBLE : GONE);
         // Gold-leaf shimmer: a bright band, sized to the text, slid across the letters by motion.
@@ -201,10 +270,27 @@ final class Screensaver extends FrameLayout {
         clock.setLayoutParams(clp);
     }
 
+    /**
+     * Switches layers between themes. Holiday: snow and string lights instead of embers and diyas,
+     * and its own box-free caption (HolidayTitle) instead of the Diwali caption, with the bottom
+     * shade eased off so the photo reads right up to the words — the caption brings its own soft
+     * shade for legibility. (A frosted glass panel was tried first and looked out of place.)
+     */
+    private void applyTheme() {
+        snow.setVisibility(holiday ? VISIBLE : GONE);
+        lights.setVisibility(holiday ? VISIBLE : GONE);
+        embers.setVisibility(holiday ? GONE : VISIBLE);
+        holidayTitle.setVisibility(holiday ? VISIBLE : GONE);
+        caption.setVisibility(holiday ? GONE : VISIBLE);
+        scrim.setAlpha(holiday ? 0.55f : 1f);
+    }
+
     private void updateClock() {
         Date now = new Date();
         boolean h24 = DateFormat.is24HourFormat(getContext());
-        clock.setText(DateFormat.format(h24 ? "HH:mm" : "h:mm a", now));
+        CharSequence text = DateFormat.format(h24 ? "HH:mm" : "h:mm a", now);
+        clock.setText(text);
+        holidayTitle.setTime(text.toString());
     }
 
     private void loadPhoto() {

@@ -57,6 +57,14 @@ final class Remote {
         HandlerThread t = new HandlerThread("remote");
         t.start();
         worker = new Handler(t.getLooper());
+        // Find the TV on the network ahead of time, so an urgent note can switch it on at once.
+        worker.postDelayed(() -> {
+            try {
+                SamsungTv.findIfNeeded(app);
+            } catch (Throwable ignored) {
+                // tried again by the first urgent note
+            }
+        }, 20_000);
         worker.post(new Runnable() {
             @Override
             public void run() {

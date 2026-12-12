@@ -17,6 +17,10 @@
  * /photos/:id     DELETE  removes it from the album (and from the TV at its next sync)
  * /stats  GET   family moments for TV Wrapped: { drawings, notes, photos, since }
  *
+ * Urgent notes also turn the TV on: if the VM_TOKEN and VM_DEVICE secrets are set, the Worker
+ * triggers a Voice Monkey routine trigger, and an Alexa routine on that trigger tells the Fire TV
+ * to turn the TV on (Fire OS only lets Alexa and its own remote send the TV that HDMI command).
+ *
  * Access: every endpoint except /phone needs either the family PIN (X-Pin header, from the phone
  * page) or the TV's own key (X-TV-Key header, kept in the TV's home.conf as worker.key). Both live
  * only as Cloudflare secrets (FAMILY_PIN, TV_KEY), never in this file, since this repo is public.
@@ -48,7 +52,7 @@ const SYSTEM_PROMPT =
   "titles, each as 'Title (year) - one line on why it fits', and nothing else before or after.";
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
     if (url.pathname === "/phone" && request.method === "GET") {
@@ -94,6 +98,7 @@ export default {
       cmd.id = Date.now();
       await env.DRAWING.put("cmd", JSON.stringify(cmd));
       if (cmd.type === "note") await bump(env, "notes");
+      if (cmd.type === "note" && cmd.urgent) ctx.waitUntil(turnTvOn(env));
       return json({ ok: true, id: cmd.id });
     }
 
@@ -148,6 +153,25 @@ export default {
     return json({ error: "not found" }, 404);
   },
 };
+
+/**
+ * Asks Alexa to turn the TV on, through a Voice Monkey routine trigger. Does nothing until the
+ * VM_TOKEN and VM_DEVICE secrets are set. Harmless when the TV is already on: the Fire TV just
+ * takes over the screen, which an urgent note wants anyway.
+ */
+async function turnTvOn(env) {
+  if (!env.VM_TOKEN || !env.VM_DEVICE) return;
+  try {
+    const r = await fetch("https://api-v3.voicemonkey.io/trigger", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer " + env.VM_TOKEN },
+      body: JSON.stringify({ device: env.VM_DEVICE }),
+    });
+    await env.DRAWING.put("tvon:last", JSON.stringify({ at: Date.now(), status: r.status, body: (await r.text()).slice(0, 200) }));
+  } catch (e) {
+    await env.DRAWING.put("tvon:last", JSON.stringify({ at: Date.now(), error: String(e).slice(0, 200) }));
+  }
+}
 
 /** Counts a family moment (a drawing or a note) for TV Wrapped. Counting started Dec 11, 2026. */
 async function bump(env, what) {

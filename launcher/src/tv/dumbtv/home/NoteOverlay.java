@@ -67,6 +67,8 @@ final class NoteOverlay {
     private static boolean screenWatch;
     /** The TV takes a few seconds to come on after a wake; the chime waits for it. */
     private static final long WAKE_SETTLE_MS = 5000;
+    /** Longer when the TV itself was switched on too: it needs time to start up. */
+    private static final long TV_START_MS = 9000;
 
     static void show(Context c, String text, boolean urgent) {
         Context app = c.getApplicationContext();
@@ -80,8 +82,14 @@ final class NoteOverlay {
             android.util.Log.i("dumbtv", "note overlay: TV is off, holding the note");
             return;
         }
-        if (off) wake(pm);
-        chimeDelay = off ? WAKE_SETTLE_MS : 0;
+        if (urgent) {
+            // The TV may be off even with the stick awake (turned off with its own remote), and the
+            // stick can't switch it on over HDMI from an app; a Samsung TV can be switched on over
+            // the network instead. Its power-on key does nothing to a TV that's already on.
+            SamsungTv.powerOn(app);
+            if (off) wake(pm);
+        }
+        chimeDelay = !urgent ? 0 : off ? TV_START_MS : 2500;
         showNow(app, text, urgent);
     }
 

@@ -456,7 +456,10 @@ final class Screensaver extends FrameLayout {
             c.drawBitmap(src, null, new android.graphics.RectF((w - fw) / 2, 0, (w + fw) / 2, h), p);
         } else {
             float sw = bw * cover, sh = bh * cover;
-            float left = (w - sw) / 2, top = (h - sh) * 0.28f;
+            // Tall photos lean toward the upper third (faces); wide, group-style photos lean to the very top
+            // so heads at the top edge are never clipped.
+            float lean = bh / (float) bw >= 1.2f ? 0.28f : 0.0f;
+            float left = (w - sw) / 2, top = (h - sh) * lean;
             c.drawBitmap(src, null, new android.graphics.RectF(left, top, left + sw, top + sh), p);
         }
         src.recycle();

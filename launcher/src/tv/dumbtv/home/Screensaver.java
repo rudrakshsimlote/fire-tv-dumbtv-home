@@ -370,8 +370,9 @@ final class Screensaver extends FrameLayout {
         int w = getResources().getDisplayMetrics().widthPixels;
         int h = getResources().getDisplayMetrics().heightPixels;
         new Thread(() -> {
-            Bitmap b = decode(f, w, h);
-            if (b == null) return;
+            Bitmap raw = decode(f, w, h);
+            if (raw == null) return;
+            Bitmap b = frame(raw, w, h);
             handler.post(() -> {
                 if (!running) return;
                 int inIdx = 1 - front;
@@ -429,6 +430,37 @@ final class Screensaver extends FrameLayout {
         a.setInterpolator(new android.view.animation.LinearInterpolator());
         a.start();
         photoAnims.add(a);
+    }
+
+    /**
+     * Lays a photo out for the TV, once, off the UI thread. Photos from phones are often tall,
+     * and a plain centre crop cuts through the middle, which on a tall family photo means the
+     * tops of everyone's heads. So the crop leans toward the upper third, where faces are. A very
+     * tall photo (a phone held upright) would lose too much that way, so it is shown whole over a
+     * soft, dimmed, blurred copy of itself filling the sides.
+     */
+    private static Bitmap frame(Bitmap src, int w, int h) {
+        int bw = src.getWidth(), bh = src.getHeight();
+        Bitmap out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(out);
+        Paint p = new Paint(Paint.FILTER_BITMAP_FLAG);
+        float cover = Math.max(w / (float) bw, h / (float) bh);
+        if (bh / (float) bw > 1.6f) {
+            // Blurred backdrop: shrink hard and stretch back up (a cheap, smooth blur), then dim.
+            Bitmap tiny = Bitmap.createScaledBitmap(src, Math.max(1, bw / 28), Math.max(1, bh / 28), true);
+            float sw = bw * cover, sh = bh * cover;
+            c.drawBitmap(tiny, null, new android.graphics.RectF((w - sw) / 2, (h - sh) / 2, (w + sw) / 2, (h + sh) / 2), p);
+            tiny.recycle();
+            c.drawColor(0x8C000000);
+            float fit = h / (float) bh, fw = bw * fit;
+            c.drawBitmap(src, null, new android.graphics.RectF((w - fw) / 2, 0, (w + fw) / 2, h), p);
+        } else {
+            float sw = bw * cover, sh = bh * cover;
+            float left = (w - sw) / 2, top = (h - sh) * 0.28f;
+            c.drawBitmap(src, null, new android.graphics.RectF(left, top, left + sw, top + sh), p);
+        }
+        src.recycle();
+        return out;
     }
 
     private static Bitmap decode(File f, int w, int h) {
